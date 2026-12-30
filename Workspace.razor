@@ -19,12 +19,17 @@
     /// <summary>Язык справки периода, указанный браузером.</summary>
     [Parameter] public bool EnglishHelp {get;set;}
     [Inject] private NavigationManager Nav {get;set;}=null!;
+    /// <summary>Параметр защищён серверным дескриптором интерактивного компонента.</summary>
+    [Parameter] public string? ClientAddress {get;set;}
+    [Inject] private Bank.BankConnection Connection {get;set;}=null!;
+    /// <inheritdoc/>
+    protected override void OnInitialized()=>Connection.Bind(ClientAddress);
     private long generation;
     private Task Navigating(Microsoft.AspNetCore.Components.Routing.NavigationContext context)
     {
         // При повторном импорте одного маршрута создаётся новый владелец, при принятии ID — прежний.
         var query=Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(Nav.ToAbsoluteUri(context.Path).Query);
-        if(new[]{"DocId","fieldId","parentID","currentperson","contractId","auto"}.Any(query.ContainsKey))generation++;
+        if(new[]{"DocId","fieldId","parentID","currentperson","sourceDocID","bcid","part"}.Any(query.ContainsKey))generation++;
         return Task.CompletedTask;
     }
     private string HelpPath

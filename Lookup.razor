@@ -1,0 +1,354 @@
+@using Clayzor.Lib.Web.Controls.Components.Select
+@using Clayzor.Lib.Web.Controls.Services
+@inject ISzDirectory Directory
+@inject IConfiguration Config
+@inject ClaySelectAdvancedSearchService Search
+@inject ClayFormWindowService Windows
+@implements IDisposable
+@{
+    var current=source;
+}
+<div class="pay-lookup" data-clay-field="@Path" title="@Hint" @oninput="Track">
+    <ClayFieldChange WatchLookupRaw="@(Document!=null)" Changed="@(Document!=null && initial!=Value)">
+    <ClaySelect TItem="Choice" TValue="int?" @key="current" @ref="control" Options="options" Value="candidate"
+        ValueSelector="@(x=>(int?)x.Id)" TextSelector="Display" DataSource="current"
+        AdvancedSearch="@(options.AlwaysShowAdvancedSearch?Advanced:null)" ViewItem="@(card?View:null)"
+        Cleared="@(()=>Accept(current,null))" ValueChanged="@(x=>InputValue(current,x))"
+        SelectedItemChanged="@(x=>DisplayResolved(current,x))">
+        <ItemTemplate Context="item">
+            <span title="@item.Title">@RowText(item)</span>
+        </ItemTemplate>
+    </ClaySelect>
+    </ClayFieldChange>
+    @if(Latin && description!=null){<MudText Typo="Typo.caption">@description</MudText>}
+    @if(problem!=null){<MudText Color="Color.Error" role="alert">@problem</MudText>}
+</div>
+
+@code {
+    /// <summary>Ограничения источника.</summary>
+    [Parameter,EditorRequired] public SzFilter Filter {get;set;}=null!;
+    /// <summary>Подпись.</summary>
+    [Parameter] public string Label {get;set;}="";
+    /// <summary>Неизменяемый адрес поля при раздельном показе реквизитов одного лица.</summary>
+    [Parameter] public string? FieldKey {get;set;}
+    /// <summary>Поле для отображения в выбранной строке.</summary>
+    [Parameter] public Func<Choice,string?>? Project {get;set;}
+    /// <summary>Подсказка при отсутствии выбора.</summary>
+    [Parameter] public string? Hint {get;set;}
+    /// <summary>Текущий ключ.</summary>
+    [Parameter] public int? Value {get;set;}
+    /// <summary>Заблокированное поле.</summary>
+    [Parameter] public bool Locked {get;set;}
+    /// <summary>Обязательность.</summary>
+    [Parameter] public bool Required {get;set;}=true;
+    /// <summary>Дополнительная подпись для валютного платежа.</summary>
+    [Parameter] public bool Latin {get;set;}
+    /// <summary>Ревизия владельца.</summary>
+    [Parameter] public long Revision {get;set;}
+    /// <summary>Повторно проверенный результат.</summary>
+    [Parameter] public EventCallback<Choice?> Pick {get;set;}
+    [CascadingParameter] private IClayDocumentPage? Document {get;set;}
+    private string Path=>FieldKey??Label;
+    private Source source=null!;
+    private int? candidate,accepted,initial;
+    private ClaySelect<Choice,int?>? control;
+    private string? replay;
+    private long? applyingTicket;
+    private bool ApplyingCurrent=>applyingTicket==ticket;
+    private int resolving;
+    private (Source Origin,int? Key,long Ticket,long Revision)? pendingChoice;
+    /// <summary>Диалог запрещает подтверждение до окончания выбора.</summary>
+    [Parameter] public EventCallback<bool> PendingChanged {get;set;}
+    private bool initialized;
+    private bool typed;
+    /// <summary>Диалог строки проверяет документ родителя до принятия ответа из внешнего окна.</summary>
+    [Parameter] public Func<Task<bool>>? IsCurrent {get;set;}
+    private bool searching;
+    internal bool Pending=>typed || resolving>0 || searching;
+    private async Task Track(ChangeEventArgs args)
+    {
+        if(Locked || life.IsCancellationRequested)return;
+        var text=args.Value?.ToString()??"";
+        var value=source.Resolved;
+        var baseline=Value==null?"":value!=null && value.Id==Value?Display(value):null;
+        ++ticket;
+        typed=text!=baseline;
+        if(PendingChanged.HasDelegate)await PendingChanged.InvokeAsync(Pending);
+        if(Document==null || Events==null)return;
+        Document.Raw(Path,typed?text:null);
+        await Events.Changed();
+    }
+    private readonly ClaySelectOptions options=new() { LabelPlacement=ClayLabelPlacement.Left };
+    private long ticket;
+    private bool card;
+    private int? applied;
+    private Choice? verified;
+    [CascadingParameter] private ClayDocumentEvents? Events {get;set;}
+    private string? problem,description;
+    private int? described;
+    private long descriptionVersion;
+    private readonly CancellationTokenSource life=new();
+    /// <inheritdoc/>
+    protected override Task OnParametersSetAsync()=>Synchronize();
+
+    private async Task Synchronize()
+    {
+        if(!initialized){initial=Value;initialized=true;}
+        // Принятый счёт сам задаёт распорядителя и банк. Пока ClaySelect сверяет результат,
+        // оставляем ему тот же источник. Новый фильтр подключаем сразу после решения.
+        if(source==null || !source.Matches(Filter) && !(verified!=null && verified.Id==Value))
+        {
+            source=new(Directory,Filter);
+            ticket++;
+            problem=null;
+            described=null;
+            description=null;
+            accepted=candidate=Value;
+            replay=(Document as IPaymentInput)?.PendingText(Path);
+            typed=replay!=null;
+        }
+        else if(accepted!=Value)
+        {
+            accepted=candidate=Value;
+            replay=(Document as IPaymentInput)?.PendingText(Path);
+            typed=replay!=null;
+        }
+        options.DraftKey=Document==null?null:Path;
+        options.Label=Label;
+        options.Placeholder=Hint??"";
+        options.ReadOnly=Locked;
+        options.Required=Required;
+        options.SuppressRequiredMessage=true;
+        options.AlwaysShowAdvancedSearch=DirectoryLinks.Search(Config,Filter,FieldKey??Label,"")!=null;
+        card=DirectoryLinks.Card(Config,Filter,Value??1)!=null;
+        if(!Latin || described==Value)return;
+        var key=described=Value;
+        var current=source;
+        var epoch=++descriptionVersion;
+        description=null;
+        if(key==null)return;
+        try
+        {
+            var item=await current.GetByIdAsync(key,life.Token);
+            if(epoch==descriptionVersion && current==source && key==Value && item!=null)
+                description=string.IsNullOrWhiteSpace(item.Latin)?"Нет наименования на латинице.":$"{item.Latin} · {item.Address}";
+        }
+        catch(Exception){if(!life.IsCancellationRequested && epoch==descriptionVersion && current==source && key==Value)description="Карточка недоступна.";}
+
+    }
+
+    /// <inheritdoc/>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if(replay==null || !typed || control==null || Locked)return;
+        var text=replay;
+        replay=null;
+        if((Document as IPaymentInput)?.PendingText(Path)==text)
+            await control.RestoreDraftTextAsync(text);
+    }
+
+    private string Display(Choice x)=>Project==null?x.Title:Project(x)??"";
+    private string RowText(Choice item)
+    {
+        var projected=Display(item);
+        return string.IsNullOrEmpty(projected) || item.Title.Contains(projected,StringComparison.OrdinalIgnoreCase)
+            ?item.Title:projected+" · "+item.Title;
+    }
+
+    private async Task View(Choice selected)
+    {
+        var origin=source;
+        var start=Revision;
+        try
+        {
+            if(selected.Id!=Value || Locked)return;
+            var checkedItem=await origin.GetByIdAsync(selected.Id,life.Token);
+            if(source!=origin || start!=Revision || life.IsCancellationRequested || Locked || Value!=selected.Id)return;
+            if(checkedItem==null || DirectoryLinks.Card(Config,origin.Filter,selected.Id) is not {} link ||
+                !await Windows.OpenAsync(link,Filter.Source=="payment-account"?"store":"person",life.Token))
+                problem="Не удалось открыть карточку. Проверьте доступ и разрешение всплывающих окон.";
+        }
+        catch(Exception){if(!life.IsCancellationRequested && source==origin)problem="Не удалось проверить доступ к карточке.";}
+    }
+
+    private async Task<ClaySelectExternalResult<Choice,int?>?> Advanced(ClaySelectAdvancedSearchContext context)
+    {
+        if(Locked || searching || DirectoryLinks.Search(Config,Filter,FieldKey??Label,context.SearchText,Value) is not {} url)return null;
+        var origin=source;
+        var version=Revision;
+        var initial=Value;
+        var turn=++ticket;
+        using var lifetime=CancellationTokenSource.CreateLinkedTokenSource(life.Token,Events?.Lifetime??default);
+        bool Current()=>!lifetime.IsCancellationRequested && !Locked && source==origin && version==Revision &&
+            Value==initial && ticket==turn;
+        async Task<bool> OwnerCurrent()=>IsCurrent!=null?await IsCurrent():
+            Document==null || Events==null || await PaymentAccess.CurrentAsync(Document,Events);
+        searching=true;
+        try
+        {
+            if(PendingChanged.HasDelegate)await PendingChanged.InvokeAsync(true);
+            if(!Current())return null;
+            await Search.OpenItemAsync<Choice,int?>(url,(id,_)=>new Choice {Id=id},async (result,ct)=>
+            {
+                if(!Current() || ct.IsCancellationRequested)return ClaySelectReturnDecision.Stale;
+                if(!await OwnerCurrent())return ClaySelectReturnDecision.Stale;
+                var choice=await origin.GetByIdAsync(result.Item?.Id,ct);
+                if(!Current() || ct.IsCancellationRequested)return ClaySelectReturnDecision.Stale;
+                if(!await OwnerCurrent())return ClaySelectReturnDecision.Stale;
+                if(!Current() || ct.IsCancellationRequested)return ClaySelectReturnDecision.Stale;
+                if(choice==null || choice.Id!=result.Item?.Id)
+                {
+                    problem="Выбранная запись не соответствует условиям формы.";
+                    await InvokeAsync(StateHasChanged);
+                    return ClaySelectReturnDecision.Rejected;
+                }
+                verified=choice;
+                applied=null;
+                try
+                {
+                    var decision=await context.ApplyAsync(ClaySelectExternalResult<Choice,int?>.FromItem(choice),ct);
+                    if(decision!=ClaySelectReturnDecision.Accepted)return decision;
+                    if(!await OwnerCurrent() || ct.IsCancellationRequested || lifetime.IsCancellationRequested)
+                        return ClaySelectReturnDecision.Indeterminate;
+                    return applied==choice.Id && Value==choice.Id ? decision : ClaySelectReturnDecision.Indeterminate;
+                }
+                finally
+                {
+                    verified=null;
+                    if(!lifetime.IsCancellationRequested && !source.Matches(Filter))
+                        await InvokeAsync(async ()=>{await Synchronize();StateHasChanged();});
+                }
+            },lifetime.Token);
+        }
+        catch(OperationCanceledException) when(lifetime.IsCancellationRequested){}
+        catch(Exception){if(Current())problem="Не удалось открыть справочник или принять ответ.";}
+        finally
+        {
+            searching=false;
+            if(!life.IsCancellationRequested && PendingChanged.HasDelegate)await PendingChanged.InvokeAsync(Pending);
+        }
+        return null;
+    }
+
+    // Разрешение названия по ID тоже вызывает SelectedItemChanged. Оно не является выбором пользователя.
+    private async Task DisplayResolved(Source origin,Choice? item)
+    {
+        if(item==null || source!=origin || life.IsCancellationRequested || !typed || ApplyingCurrent || Locked ||
+           item.Id!=Value || candidate!=Value || control==null || Document is not IPaymentInput owner)return;
+        // Название по ID может прийти уже после первой отрисовки восстановленного поиска.
+        if(owner.PendingText(Path) is {} raw)await control.RestoreDraftTextAsync(raw);
+    }
+
+    private Task InputValue(Source origin,int? id)
+    {
+        // При новом вводе ClaySelect сначала очищает ключ, затем Track меняет ticket.
+        // Если отбросить очистку, перерисовка вернёт старый текст до следующего Enter.
+        if(source!=origin || Locked || id.HasValue && ApplyingCurrent)return Task.CompletedTask;
+        candidate=id;
+        return id.HasValue?Accept(origin,id):Task.CompletedTask;
+    }
+
+    private async Task Accept(Source origin,int? selected)
+    {
+        if(Locked || source!=origin || ApplyingCurrent)return;
+        // Потеря фокуса может повторно выбрать ту же строку, пока проверка первого выбора не завершена.
+        // Новый поиск увеличивает ticket и по-прежнему может вытеснить старый.
+        if(pendingChoice==(origin,selected,ticket,Revision))return;
+        // ClaySelect при уходе с поля может снова подтвердить исходный ключ.
+        // Без поискового ввода это не команда и не повод очищать область черновика.
+        if(selected.HasValue && selected==Value && !typed && resolving==0 &&
+           Document is IPaymentInput memo && memo.PendingText(Path)==null)
+        {
+            problem=null;
+            applied=selected;
+            return;
+        }
+        resolving++;
+        try
+        {
+            if(PendingChanged.HasDelegate)await PendingChanged.InvokeAsync(true);
+            if(Document is IPaymentInput owner && Events!=null)
+                await owner.DuringSelectionAsync(()=>Resolve(origin,selected),Events);
+            else await Resolve(origin,selected);
+        }
+        finally
+        {
+            resolving--;
+            if(!life.IsCancellationRequested && PendingChanged.HasDelegate)await PendingChanged.InvokeAsync(Pending);
+        }
+    }
+
+    private async Task Resolve(Source origin,int? selected)
+    {
+        var id=++ticket;
+        var start=Revision;
+        pendingChoice=(origin,selected,id,start);
+        try
+        {
+            long? through=null;
+            if(typed && Document!=null && Events!=null)
+            {
+                through=await Events.InputRevisionAsync();
+                if(through==null || life.IsCancellationRequested || id!=ticket || start!=Revision || Locked)return;
+            }
+            var choice=selected==null?null:verified?.Id==selected?verified:await origin.GetByIdAsync(selected,life.Token);
+            if(life.IsCancellationRequested || id!=ticket || start!=Revision || Locked) return;
+            if(selected!=null && choice==null){problem="Выбор устарел. Повторите поиск.";return;}
+            applyingTicket=id;
+            try
+            {
+                problem=null;
+                typed=false;
+                Document?.Raw(Path,null);
+                if(Value!=choice?.Id)await Pick.InvokeAsync(choice);
+                if(life.IsCancellationRequested || id!=ticket)return;
+                applied=choice?.Id;
+                if(through.HasValue && Events!=null)await Events.ReconcileAsync(through,Path);
+            }
+            finally{if(applyingTicket==id)applyingTicket=null;}
+        }
+        catch(OperationCanceledException) when(life.IsCancellationRequested) {}
+        catch(Exception) { if(id==ticket && start==Revision) problem="Не удалось проверить выбор."; }
+        finally
+        {
+            if(pendingChoice?.Ticket==id)pendingChoice=null;
+            // До подтверждения родителем название из списка не является значением поля.
+            if(id==ticket && source==origin && !life.IsCancellationRequested)
+            {
+                candidate=Value;
+                if(typed)replay=(Document as IPaymentInput)?.PendingText(Path);
+            }
+        }
+    }
+
+    private sealed class Source(ISzDirectory directory,SzFilter filter):IClaySelectDataSource<Choice,int?>
+    {
+        internal SzFilter Filter=>filter;
+        // Эти справочники не фильтруются по дате. Смена даты при blur не должна уничтожать
+        // кнопку под указателем в момент открытия следующего поля.
+        internal bool Matches(SzFilter next)=>filter==next ||
+            filter.Source is "currency" or "tax-kind" or "tax-status" or "fund-status" && filter with {Day=next.Day}==next;
+        internal Choice? Resolved {get;private set;}
+        /// <inheritdoc/>
+        public async Task<ClaySelectResult<Choice>> SearchAsync(ClaySelectSearchRequest request,CancellationToken ct)
+        {
+            var list=Choices()?.Where(x=>x.Title.Contains(request.SearchText.Trim(),StringComparison.CurrentCultureIgnoreCase)).ToArray()
+                ??await directory.Find(filter,request.SearchText,null,ct);
+            if(filter.Source is "vat" or "budget" && filter.Members is {Length:>0} excluded)
+                list=list.Where(x=>!excluded.Contains(x.Id)).ToArray();
+            return new() { Items=list.Take(request.Limit).ToArray(),HasMore=list.Length>request.Limit };
+        }
+        private IEnumerable<Choice>? Choices()=>filter.Source is "tax-kind" or "tax-status" or "fund-status"?SzRules.Options(filter.Source):null;
+        /// <inheritdoc/>
+        public async Task<Choice?> GetByIdAsync(int? id,CancellationToken ct)
+        {
+            if(id==null)return null;
+            var value=Choices() is {} fixedList?fixedList.SingleOrDefault(x=>x.Id==id):
+                (await directory.Find(filter,"",id,ct)).SingleOrDefault();
+            ct.ThrowIfCancellationRequested();
+            return Resolved=value;
+        }
+    }
+    /// <inheritdoc/>
+    public void Dispose(){ticket++;descriptionVersion++;life.Cancel();life.Dispose();}
+}

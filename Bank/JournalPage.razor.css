@@ -1,0 +1,6 @@
+.filter {display:grid; grid-template-columns: minmax(12em,2fr) minmax(12em,2fr) 12em 12em auto; align-items:end; gap:.6rem; padding:.7rem 0;}
+.page-size {width:9rem;--clay-field-label-width:4rem;}
+.pager,.match {display:flex;align-items:center;gap:.65rem;flex-wrap:wrap;padding:.4rem 0;}
+.match {border-top:1px solid var(--mud-palette-divider);}
+.bank ::deep .long {color:var(--mud-palette-warning-darken);}
+@media(max-width:900px){.filter {grid-template-columns: repeat(auto-fit,minmax(12em,1fr));}}

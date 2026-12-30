@@ -1,0 +1,116 @@
+<ClayDocumentPrint View="View" ClientZone="Zone" Messages="Messages">
+    <ChildContent>
+        @if(Body is PaymentOrder p)
+        {
+            <link rel="stylesheet" href="payment-print.css"/>
+            <section class="order" aria-label="Платёжное поручение 0401060">
+                <div class="col5 free">@Date(p.Received)<small>Поступ. в банк плат.</small></div>
+                <div class="col5 free">@Date(p.Paid)<small>Списано со сч. плат.</small></div>
+                <div class="col2 free">0401060</div>
+                <div class="col6 free"><strong>ПЛАТЁЖНОЕ ПОРУЧЕНИЕ № @Header.Number</strong></div>
+                <div class="col3 free">@Date(Header.Date)<small>Дата</small></div>
+                <div class="col3 free"><br/><small>Вид платежа</small></div>
+                <div class="col2">Сумма прописью</div>
+                <div class="col10">@Rubles.Words(p.Amount)</div>
+                <div class="col3">ИНН @p.PayerInn</div>
+                <div class="col3">КПП @p.PayerKpp</div>
+                <div class="col2">Сумма</div>
+                <div class="col4">@p.Amount?.ToString("F2")</div>
+                <div class="col6">@p.PayerName<small>Плательщик</small></div>
+                <div class="col2">Сч. №</div>
+                <div class="col4">@p.PayerNumber</div>
+                <div class="col6 row2">@p.PayerBankName @p.PayerBranch<small>Банк плательщика</small></div>
+                <div class="col2">БИК</div>
+                <div class="col4">@p.PayerBic</div>
+                <div class="col2">Сч. №</div>
+                <div class="col4">@p.PayerClearing</div>
+                <div class="col6 row2">@p.RecipientBankName @p.RecipientBranch<small>Банк получателя</small></div>
+                <div class="col2">БИК</div>
+                <div class="col4">@p.RecipientBic</div>
+                <div class="col2">Сч. №</div>
+                <div class="col4">@p.RecipientClearing</div>
+                <div class="col3">ИНН @p.RecipientInn</div>
+                <div class="col3">КПП @p.RecipientKpp</div>
+                <div class="col2">Сч. №</div>
+                <div class="col4">@p.RecipientNumber</div>
+                <div class="col6 row3">@p.RecipientName<small>Получатель</small></div>
+                <div class="col2">Вид оп.</div>
+                <div class="col1">01</div>
+                <div class="col2">Срок плат.</div>
+                <div class="col1"></div>
+                <div class="col2">Наз. пл.</div>
+                <div class="col1"></div>
+                <div class="col2">Очер. плат.</div>
+                <div class="col1"></div>
+                <div class="col2">Код</div>
+                <div class="col1"></div>
+                <div class="col2">Рез. поле</div>
+                <div class="col1"></div>
+                <div class="col4">@p.Kbk</div>
+                <div class="col2">@p.Okato</div>
+                <div class="col1"></div>
+                <div class="col2">@p.Period</div>
+                <div class="col1"></div>
+                <div class="col1"></div>
+                <div class="col1"></div>
+                <div class="col12">@p.Purpose<small>Назначение платежа</small></div>
+                <div class="col3 free">М. П.</div>
+                <div class="col5 free">Подписи<br/>____________________<br/>____________________</div>
+                <div class="col4 free">Отметки банка</div>
+            </section>
+        }
+        else
+        {
+            <h2>@(Body is SwiftTransfer?"SWIFT":"Мемориальный ордер") № @Header.Number от @Date(Header.Date)</h2>
+            <p>Плательщик · @Body.PayerName · @Body.PayerNumber</p>
+            @if(PayerBank!=null){<p>Банк плательщика · @BankInfo(PayerBank)</p>}
+            <p>Получатель · @Body.RecipientName · @Body.RecipientNumber</p>
+            @if(RecipientBank!=null){<p>Банк получателя · @BankInfo(RecipientBank)</p>}
+            <p>Сумма · @Body.Amount?.ToString("N2") · Валюта @(Resource??Body.Currency?.ToString())</p>
+            @if(Body is SwiftTransfer swift)
+            {
+                <p>Списано @Date(swift.Paid) · Поступило @Date(swift.Received) · @swift.Credit?.ToString("N2")</p>
+                @if(swift.LossBearer!=null){<p>Потери несёт @(swift.LossBearer==1?"плательщик":"получатель")</p>}
+            }
+            <p>@Body.Purpose</p>
+        }
+        @if(Body.Rate is >0 and not 1){<p>Курс @Body.Rate · Сумма в у. е. @((Body.Amount/Body.Rate)?.ToString("N2"))</p>}
+        @foreach(var set in Sections.Items)
+        {
+            @foreach(var row in Sections.Get<Allocation>(set.Key).Rows)
+            {
+                <p>@(set.Key=="vat"?"Ставка НДС":"Статья бюджета") @Rows[(set.Key,row.Data.Item)] · @row.Data.Amount.ToString("N2") @if(row.Data.Tax!=null){<span> · в том числе НДС @row.Data.Tax?.ToString("N2")</span>}</p>
+            }
+        }
+        @foreach(var basis in Links.DeclaredBases){<p>Основание @Labels[basis.BasisId]</p>}
+    </ChildContent>
+</ClayDocumentPrint>
+@code {
+    private string BankInfo(Choice bank)=>Body.Currency==183?$"{bank.Name} · {bank.Branch} · БИК {bank.Bic} · к/с {bank.Clearing}":
+        $"{bank.Latin??bank.Name} · {bank.Branch} · SWIFT {bank.Swift}";
+    /// <summary>Банк счёта списания на дату.</summary>
+    [Parameter] public Choice? PayerBank {get;set;}
+    /// <summary>Банк зачисления на дату.</summary>
+    [Parameter] public Choice? RecipientBank {get;set;}
+    /// <summary>Код валюты из справочника.</summary>
+    [Parameter] public string? Resource {get;set;}
+    /// <summary>Подписи строк с учётом набора.</summary>
+    [Parameter] public IReadOnlyDictionary<(string,int),string> Rows {get;set;}=null!;
+    /// <summary>Сохранённое представление ЭФ.</summary>
+    [Parameter] public ClayDocumentView View {get;set;}=null!;
+    /// <summary>Архивная шапка.</summary>
+    [Parameter] public DocumentHeader Header {get;set;}=null!;
+    /// <summary>Проверенные поля.</summary>
+    [Parameter] public Payment Body {get;set;}=null!;
+    /// <summary>Сохранённые строки.</summary>
+    [Parameter] public DocumentSections Sections {get;set;}=null!;
+    /// <summary>Подтверждённые подписи оснований.</summary>
+    [Parameter] public IReadOnlyDictionary<int,string> Labels {get;set;}=null!;
+    /// <summary>Архивные связи.</summary>
+    [Parameter] public DocumentLinks Links {get;set;}=null!;
+    /// <summary>Часовой пояс.</summary>
+    [Parameter] public TimeZoneInfo? Zone {get;set;}
+    /// <summary>Доступные сообщения.</summary>
+    [Parameter] public ClayPrintedMessage[] Messages {get;set;}=[];
+    private static string Date(DateOnly? date)=>date?.ToString("dd.MM.yyyy")??"";
+}

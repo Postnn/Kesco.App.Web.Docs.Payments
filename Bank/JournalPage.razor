@@ -1,0 +1,144 @@
+@page "/BC"
+@page "/BC/default.aspx"
+@using Microsoft.JSInterop
+@inject IBankJournal Service
+@inject IJSRuntime JS
+@inject IDialogService Dialogs
+@inject NavigationManager Nav
+@inject Clayzor.Lib.Web.Controls.Services.ClayFormWindowService Windows
+@implements IAsyncDisposable
+
+<PageTitle>Банк-клиент</PageTitle>
+<ClayPageHeader Title="Банк-клиент"/>
+<section class="bank" aria-busy="@busy">
+    <ClayToolbar>
+        <ClayToolbarButton Options='new(){Text="Показать",Icon=Icons.Material.Outlined.Search}' OnClick="Load" Disabled="Frozen"/>
+        <ClayToolbarButton Options='new(){Text="Очистить"}' OnClick="Clear" Disabled="Frozen"/>
+        <ClayToolbarButton Options='new(){Text="Загрузить выписку"}' OnClick="Upload" Disabled="@(Frozen || client==null || org==null)"/>
+        <ClayToolbarButton Options='new(){Text="Выгрузить"}' OnClick="Export" Disabled="@(busy || journal?.Network!=true || marked.Count==0 || package!=null)"/>
+        <ClayToolbarButton Options='new(){Text="Справка",Icon=Icons.Material.Outlined.HelpOutline}' OnClick="Help"/>
+    </ClayToolbar>
+    <div class="filter">
+        <ClayDropDownList TItem="BankClient" TValue="int?" Items="Organizations" Value="org"
+            Options='new(){Label="Организация",Required=true,ReadOnly=Frozen}'
+            ValueSelector="@(x=>(int?)x.Organization)" TextSelector="@(x=>x.Company)" ValueChanged="Organization"/>
+        <ClayDropDownList TItem="BankClient" TValue="int?" Items="Available" Value="client"
+            Options='new(){Label="Банк-клиент",ReadOnly=Frozen}'
+            ValueSelector="@(x=>(int?)x.Id)" TextSelector='@(x=>$"{x.Title} · № {x.Id}")' ValueChanged="Client"/>
+        <ClayDatePicker Options='new(){Label="С",ReadOnly=Frozen,Required=true}' Value="from" ValueChanged="@((DateTime? v)=>ChangeDate(v,true))"/>
+        <ClayDatePicker Options='new(){Label="По",ReadOnly=Frozen,Required=true}' Value="to" ValueChanged="@((DateTime? v)=>ChangeDate(v,false))"/>
+        <ClayToolbarButton Options='new(){Text="День"}' Disabled="Frozen" OnClick="Today"/>
+    </div>
+    @if(problem!=null){<ClayAlert Severity="Severity.Warning" Message="@problem"/>}
+    @if(notice!=null){<ClayAlert Severity="Severity.Info" Message="@notice"/>}
+    @if(package!=null)
+    {
+        <ClayToolbarButton Options='new(){Text="Подтвердить получение и отметить выгрузку"}' Disabled="@(busy || markUnknown)" OnClick="Mark"/>
+        @if(markUnknown){<ClayToolbarButton Options='new(){Text="Сверить отметки"}' Disabled="busy" OnClick="ReconcileMark"/>}
+        <ClayToolbarButton Options='new(){Text="Отказаться от отметки"}' Disabled="busy" OnClick="DropPackage"/>
+    }
+    @if(journal is {} data)
+    {
+        <div class="pager">
+            <ClayToolbarButton Options='new(){Text="Назад"}' Disabled="@(busy || page==0)" OnClick="@(()=>Step(-1))"/>
+            <span>Страница @(page+1) из @Pages · @data.Lines.Length записей</span>
+            <ClayToolbarButton Options='new(){Text="Далее"}' Disabled="@(busy || page+1>=Pages)" OnClick="@(()=>Step(1))"/>
+            <div class="page-size">
+                <ClayDropDownList TItem="Choice" TValue="int" Items="sizes" Value="size" ValueChanged="PageSize"
+                    Options='new(){Label="Строк",ReadOnly=Frozen,LabelPlacement=ClayLabelPlacement.Left}'
+                    ValueSelector="@(n=>n.Id)" TextSelector="@(n=>n.Title)"/>
+            </div>
+            @if(data.Network)
+            {
+                <ClayToolbarButton Options='new(){Text="Снять все"}' Disabled="busy" OnClick="Unmark"/>
+                <span>Выбрано @marked.Count · @data.Lines.Where(x=>x.Archive!=null && marked.Contains(x.Archive.DocumentId)).Sum(x=>x.Amount).ToString("N2")</span>
+            }
+        </div>
+        <ClayDocumentSection TRow="BankLine" Id="payment-bank" Title="Платежи и выписка" Rows="@data.Lines.Skip(page*size).Take(size).ToArray()" ReadOnly="true">
+            <ColumnDefs>
+                <ClayColumnDef ColumnId="1" SqlName="Export" DisplayName="Выгрузка"/>
+                <ClayColumnDef ColumnId="2" SqlName="Date" DisplayName="Дата"/>
+                <ClayColumnDef ColumnId="3" SqlName="Number" DisplayName="Документ"/>
+                <ClayColumnDef ColumnId="4" SqlName="Party" DisplayName="Контрагент"/>
+                <ClayColumnDef ColumnId="5" SqlName="Expense" DisplayName="Расход"/>
+                <ClayColumnDef ColumnId="6" SqlName="Income" DisplayName="Приход"/>
+                <ClayColumnDef ColumnId="7" SqlName="Currency" DisplayName="Валюта"/>
+                <ClayColumnDef ColumnId="8" SqlName="Details" DisplayName="Обмен"/>
+                <ClayColumnDef ColumnId="9" SqlName="Purpose" DisplayName="Назначение"/>
+            </ColumnDefs>
+            <Columns>
+                <ClayColumn TEntity="BankLine" ColumnId="1">
+                    <CellTemplate Context="cell">
+                        @if(cell.Item is {CanExport:true,Archive:{} a} && data.Network)
+                        {
+                            <MudCheckBox T="bool" Value="@marked.Contains(a.DocumentId)" Disabled="@(busy || package!=null)"
+                                ValueChanged="@(x=>Select(a.DocumentId,x))" aria-label="@($"Выгрузить № {a.DocumentId}")"/>
+                        }
+                    </CellTemplate>
+                </ClayColumn>
+                <ClayColumn TEntity="BankLine" ColumnId="2" TextSelector='@(x=>x.Date.ToString("dd.MM.yyyy"))'/>
+                <ClayColumn TEntity="BankLine" ColumnId="3">
+                    <CellTemplate Context="cell">
+                        @if(cell.Item.Archive is {} doc)
+                        {
+                            <MudLink OnClick="@(()=>OpenDoc(doc.Kind,doc.DocumentId,null))">@Number(cell.Item)</MudLink>
+                        }
+                        else
+                        {
+                            <span>@Number(cell.Item)</span>
+                            @if(cell.Item.Exchange is {} entry && data.CanMatch)
+                            {
+                                @if(decimal.Round(entry.Amount,2)!=entry.Amount)
+                                {
+                                    <span>Сумма выписки точнее сотых. Создание ЭФ без потери точности невозможно.</span>
+                                }
+                                @foreach(var kind in entry.Targets(currencies.GetValueOrDefault(entry.Id)))
+                                {
+                                    <MudLink Disabled="busy" OnClick="@(()=>OpenDoc(kind,null,entry.Id))"> + @kind </MudLink>
+                                }
+                            }
+                        }
+                    </CellTemplate>
+                </ClayColumn>
+                <ClayColumn TEntity="BankLine" ColumnId="4" TextSelector="@(x=>x.Counterparty)"/>
+                <ClayColumn TEntity="BankLine" ColumnId="5" TextSelector='@(x=>x.Incoming?"":x.Amount.ToString("N2"))'/>
+                <ClayColumn TEntity="BankLine" ColumnId="6" TextSelector='@(x=>x.Incoming?x.Amount.ToString("N2"):"")'/>
+                <ClayColumn TEntity="BankLine" ColumnId="7" TextSelector="Currency"/>
+                <ClayColumn TEntity="BankLine" ColumnId="8">
+                    <CellTemplate Context="cell">
+                        @if(cell.Item.Exchange is {} row)
+                        {
+                            <MudLink Href="@($"BC/details.aspx?recid={row.Id}&bcId={row.Client}")" Target="_blank">@State(row)</MudLink>
+                            @if(data.CanMatch && row.Imported!=null && row.Exported==null && row.DocumentId is int doc)
+                            {
+                                <MudLink Disabled="busy" OnClick="@(()=>Pair(row,doc,true))">Снять связь</MudLink>
+                            }
+                        }
+                        else if(cell.Item.Archive?.Finished==true){<span>Завершён</span>}
+                    </CellTemplate>
+                </ClayColumn>
+                <ClayColumn TEntity="BankLine" ColumnId="9">
+                    <CellTemplate Context="cell"><span title="@cell.Item.Purpose" class="@(cell.Item.Purpose.Length>210?"long":"")">@cell.Item.Purpose</span></CellTemplate>
+                </ClayColumn>
+            </Columns>
+        </ClayDocumentSection>
+        @if(data.CanMatch)
+        {
+            @if(matches.Count>0)
+            {
+                <ClayToolbarButton Options='new(){Text="Сопоставить выбранные пары"}' Disabled="@(busy || package!=null)" OnClick="AcceptPairs"/>
+            }
+            @foreach(var pair in Pairs(data))
+            {
+                <div class="match">
+                    <MudCheckBox T="bool" Value="@(matches.GetValueOrDefault(pair.Entry.Id)==pair.Doc.DocumentId)"
+                        ValueChanged="@(x=>PickMatch(pair.Entry.Id,pair.Doc.DocumentId,x))" Disabled="@(busy || package!=null)"
+                        aria-label="@($"Выбрать пару {pair.Entry.Id} и {pair.Doc.DocumentId}")"/>
+                    <span>Выписка № @pair.Entry.Id · @pair.Entry.Number от @pair.Entry.Date.ToString("dd.MM.yyyy") · @pair.Entry.Amount.ToString("N2") · @pair.Entry.Debit → @pair.Entry.Credit</span>
+                    <span>Архив № @pair.Doc.DocumentId · @pair.Doc.PayerName → @pair.Doc.RecipientName · @pair.Doc.Debit → @pair.Doc.Credit</span>
+                    <ClayToolbarButton Options='new(){Text="Сопоставить"}' Disabled="busy" OnClick="@(()=>Pair(pair.Entry,pair.Doc.DocumentId,false))"/>
+                </div>
+            }
+        }
+    }
+</section>

@@ -1,0 +1,93 @@
+@typeparam T where T:Payment
+@implements IDisposable
+@inject NavigationManager Nav
+@inject Reader<T> Loader
+@inject IConfiguration Configuration
+@using Microsoft.JSInterop
+@inject IJSRuntime JS
+
+@if (error!=null)
+{
+    <PageTitle>@Caption</PageTitle>
+    <ClayPageHeader Title="@Caption"/>
+    <ClayAlert Severity="Severity.Error" Message="@error"/>
+}
+else if (ready)
+{
+    <div class="pay-editor">
+    <CascadingValue Name="@nameof(ClayDocumentDraftOwner)" Value="@(ParentOwner??owner)" IsFixed="true">
+    <ClayDocumentEditor TPage="DocumentPage<T>" Options="options" LoadAsync="Read">
+        <Body Context="page">
+            <CascadingValue TValue="IClayDocumentPage" Value="page" @key="page" IsFixed="true">
+                <Fields T="T" Page="page"/>
+            </CascadingValue>
+        </Body>
+    </ClayDocumentEditor>
+    </CascadingValue>
+    </div>
+}
+
+@code {
+    /// <summary>Уникальный маршрут и область формы.</summary>
+    [Parameter] public string Form {get;set;}="";
+    /// <summary>Название при открытии.</summary>
+    [Parameter] public string Caption {get;set;}="";
+    private ClayDocumentEditorOptions options=new();
+    private PaymentEntry? input;
+    private readonly PaymentOrigin evidence=new();
+    private string? target;
+    [CascadingParameter(Name=nameof(ClayDocumentDraftOwner))] private ClayDocumentDraftOwner? ParentOwner {get;set;}
+    private readonly ClayDocumentDraftOwner owner=new();
+    private bool ready;
+    private string? error;
+
+    /// <inheritdoc/>
+    protected override void OnParametersSet()
+    {
+        if(ready || target!=null)return;
+        error=null;
+        options=new()
+        {
+            FormKey="docs.payments."+Form,Title=Caption,HeaderLabelPlacement=ClayLabelPlacement.Left,
+            ShowDelete=Configuration.GetValue<bool>("Payments:VerifiedArchive"),NotifyOwnerAsync=NotifyOwner
+        };
+        try
+        {
+            var parsed=PaymentEntry.Parse(new(Nav.Uri));
+            input=parsed.Input;
+            target=parsed.Address;
+            if(parsed.Address==Nav.Uri)ready=true;
+            else
+            {
+                Nav.LocationChanged+=Canonical;
+                Nav.NavigateTo(parsed.Address,replace:true);
+            }
+        }
+        catch(FormatException ex) { error=ex.Message; }
+    }
+
+    private Task<bool> NotifyOwner(CancellationToken ct)=>JS.InvokeAsync<bool>("paymentSaved",ct,
+        Configuration["Payments:MemoOrigin"],Guid.NewGuid().ToString("N")).AsTask();
+
+    private void Canonical(object? sender,LocationChangedEventArgs args)
+    {
+        Nav.LocationChanged-=Canonical;
+        if(args.Location!=target){input=null;}
+        ready=true;
+        _=InvokeAsync(StateHasChanged);
+    }
+    /// <inheritdoc/>
+    public void Dispose()=>Nav.LocationChanged-=Canonical;
+
+    private async Task<DocumentPage<T>> Read(DocumentEntry entry,CancellationToken ct)
+    {
+        var address=Nav.Uri;
+        if(address!=target) { input=null; }
+        var page=await Loader.Open(entry,input,new(address),ct,evidence);
+        ct.ThrowIfCancellationRequested();
+        if(Nav.Uri!=address) throw new OperationCanceledException();
+        input=null;
+
+        return page;
+    }
+}

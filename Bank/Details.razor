@@ -1,0 +1,54 @@
+@page "/BC/details.aspx"
+@using Microsoft.JSInterop
+@inject IJSRuntime JS
+@inject NavigationManager Nav
+@inject IBankJournal Service
+@implements IDisposable
+
+<PageTitle>Подробности обмена</PageTitle>
+<ClayPageHeader Title="Подробности обмена"/>
+@if(problem!=null){<ClayAlert Severity="Severity.Warning" Message="@problem"/>}
+@foreach(var row in rows)
+{
+    <article @key="row.Id" class="exchange">
+        <h2>Запись @row.Id · БК @row.Client</h2>
+        <p>Документ № @row.Number от @row.Date.ToString("dd.MM.yyyy") · @row.Amount.ToString("N4")</p>
+        <p>Плательщик · @row.PayerName · ИНН @row.PayerInn · @row.Debit</p>
+        <p>Получатель · @row.RecipientName · ИНН @row.RecipientInn · @row.Credit</p>
+        @if(row.Imported!=null){<p>Загружен @Time(row.Imported) · сотрудник № @row.ImportedBy</p>}
+        @if(row.Exported!=null){<p>Выгружен @Time(row.Exported) · сотрудник № @row.ExportedBy</p>}
+        @if(row.Linked!=null){<p>Сопоставлен @Time(row.Linked) · сотрудник № @row.LinkedBy</p>}
+        <p>Назначение по выписке · @row.Purpose</p>
+        @if(row.DocumentId!=null)
+        {
+            <p>Архив № @row.DocumentId · @row.ArchivePayer → @row.ArchiveRecipient</p>
+            <p>Счета · @row.ArchiveDebit → @row.ArchiveCredit</p>
+            <p>Назначение в архиве · @row.ArchivePurpose</p>
+        }
+    </article>
+}
+<MudLink Href="BC/default.aspx">Журнал БК</MudLink>
+@code {
+    private readonly CancellationTokenSource life=new();
+    private ExchangeRow[] rows=[];
+    private string? problem;
+    private TimeZoneInfo? zone;
+    private string Time(DateTime? stamp)=>DocumentTime.Display(DateTime.SpecifyKind(stamp!.Value,DateTimeKind.Utc),zone);
+    /// <inheritdoc/>
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            var args=QueryHelpers.ParseQuery(Nav.ToAbsoluteUri(Nav.Uri).Query);
+            var document=BankKeys.Read(args,"id");
+            var row=BankKeys.Read(args,"recId");
+            if(document==null && row==null)throw new FormatException();
+            zone=await DocumentTime.ClientAsync(JS,life.Token);
+            rows=await Service.Details(row,document,BankKeys.Read(args,"bcid"),life.Token);
+            if(rows.Length==0)problem="Запись не найдена или недоступна.";
+        }
+        catch(Exception){problem="Проверьте параметры и доступ к записи.";}
+    }
+    /// <inheritdoc/>
+    public void Dispose(){life.Cancel();life.Dispose();}
+}

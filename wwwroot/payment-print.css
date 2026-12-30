@@ -1,0 +1,28 @@
+.order {
+    display:grid;
+    grid-template-columns:repeat(12,minmax(0,1fr));
+    font:10pt Arial,sans-serif;
+    color:#111;
+    padding:1px;
+    margin:1em 0;
+    break-inside:avoid;
+}
+.order > div {
+    border:1px solid currentColor;
+    margin:-1px 0 0 -1px;
+    padding:4px;
+    overflow-wrap:anywhere;
+    white-space:pre-wrap;
+    min-height:1.55em;
+}
+.order .free {border:0; padding:8px 0;}
+.order small {display:block; font-size:8pt; padding-top:5px;}
+.order .col2 {grid-column:span 2;}
+.order .col3 {grid-column:span 3;}
+.order .col4 {grid-column:span 4;}
+.order .col5 {grid-column:span 5;}
+.order .col6 {grid-column:span 6;}
+.order .col10 {grid-column:span 10;}
+.order .col12 {grid-column:span 12;}
+.order .row2 {grid-row:span 2;}
+.order .row3 {grid-row:span 3;}

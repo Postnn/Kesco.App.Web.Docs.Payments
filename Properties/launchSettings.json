@@ -1,0 +1,20 @@
+{
+  "profiles": {
+    "Development": {
+      "commandName": "Project",
+      "launchBrowser": false,
+      "applicationUrl": "http://localhost:5032",
+      "environmentVariables": {
+        "ASPNETCORE_ENVIRONMENT": "Development",
+        "Payments__MemoOrigin": "http://localhost:5030",
+        "URI_person_search": "http://localhost:5024/Search",
+        "URI_person_form": "http://localhost:5024/Dossier.aspx",
+        "URI_budgetline_search": "http://localhost:5031/search.aspx",
+        "URI_store_search": "http://localhost:5026/Search.aspx",
+        "URI_store_form": "http://localhost:5026/Store.aspx",
+        "transaction_payment": "http://localhost:5033/finop.aspx",
+        "URI_user_form": "http://localhost:5022/user"
+      }
+    }
+  }
+}

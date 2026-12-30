@@ -1,0 +1,117 @@
+@page "/BC/Import/browse.aspx"
+@inject IBankJournal Service
+@inject NavigationManager Nav
+@using Microsoft.JSInterop
+@inject IJSRuntime JS
+@implements IDisposable
+
+<PageTitle>Загрузка выписки</PageTitle>
+<ClayPageHeader Title="Загрузка выписки"/>
+@if(client!=null)
+{
+    <h2>@client.Company · @client.Title</h2>
+    <p>Одна выписка 1С версии 1.02 в кодировке Windows-1251, до 4 МБ. Загрузка начнётся после проверки и подтверждения.</p>
+    <InputFile @key="generation" OnChange="Inspect" disabled="@(busy || uncertain || refresh!=null)" aria-label="Выберите выписку"/>
+}
+@if(problem!=null){<ClayAlert Severity="Severity.Warning" Message="@problem"/>}
+@if(preview is {} selected)
+{
+    <p>Подходящих документов · @selected.Statement.Rows.Count</p>
+    @foreach(var error in selected.Statement.Errors){<p role="alert">@error</p>}
+    <ClayToolbarButton Options='new(){Text="Записать выписку"}' Disabled="@(busy || uncertain || selected.Statement.Rows.Count==0)" OnClick="Import"/>
+    <ClayToolbarButton Options='new(){Text="Отмена"}' Disabled="busy" OnClick="Cancel"/>
+}
+@foreach(var error in errors){<p role="alert">@error</p>}
+@if(message!=null){<p role="status">@message</p>}
+@if(refresh!=null){<ClayToolbarButton Options='new(){Text="Обновить журнал"}' Disabled="busy" OnClick="Notify"/>}
+<MudLink Href="BC/default.aspx">Журнал БК</MudLink>
+@code {
+    private readonly CancellationTokenSource life=new();
+    private BankClient? client;
+    private BankPreview? preview;
+    private int generation;
+    private string? problem,message,refresh;
+    private bool busy,uncertain;
+    private IReadOnlyList<string> errors=[];
+
+    /// <inheritdoc/>
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            var args=QueryHelpers.ParseQuery(Nav.ToAbsoluteUri(Nav.Uri).Query);
+            var org=BankKeys.Read(args,"orgid");
+            var id=BankKeys.Read(args,"bcid");
+            client=(await Service.Clients(life.Token)).SingleOrDefault(x=>x.Organization==org && x.Id==id);
+            if(client==null)problem="Выберите доступный БК и организацию в журнале.";
+        }
+        catch(Exception){problem="Не удалось проверить доступ к БК.";}
+    }
+
+    private void Cancel()
+    {
+        if(busy)return;
+        preview=null;message=problem=null;generation++;
+    }
+
+    private async Task Inspect(InputFileChangeEventArgs args)
+    {
+        if(busy || uncertain || refresh!=null || client==null)return;
+        errors=[];
+        preview=null;message=problem=null;
+        busy=true;
+        try
+        {
+            if(args.FileCount!=1 || args.File.Size is <1 or >BankCodec.Limit)throw new FormatException("Выберите один файл до 4 МБ.");
+            await using var file=args.File.OpenReadStream(BankCodec.Limit,life.Token);
+            using var buffer=new MemoryStream();
+            await file.CopyToAsync(buffer,life.Token);
+            if(buffer.Length!=args.File.Size)throw new FormatException("Файл прочитан не полностью.");
+            preview=await Service.Preview(client.Id,client.Organization,buffer.ToArray(),life.Token);
+        }
+        catch(Exception e)
+        {
+            problem=e is DocumentRuleException or FormatException?e.Message:"Не удалось проверить файл. Повторите выбор.";
+            generation++;
+        }
+        finally{busy=false;}
+    }
+
+    private async Task Import()
+    {
+        if(busy || refresh!=null || uncertain || preview is not {} current || current.Statement.Rows.Count==0)return;
+        busy=true;
+        errors=current.Statement.Errors;
+        preview=null;
+        problem=null;
+        try
+        {
+            var dates=await Service.Import(current,life.Token);
+            message="Выписка принята за даты "+string.Join(", ",dates.Select(x=>x.ToString("dd.MM.yyyy")))+
+                ". Убедитесь, что все даты входят в выбранный период журнала.";
+            refresh=Guid.NewGuid().ToString("N");
+        }
+        catch(Exception e)
+        {
+            uncertain=e is not (DocumentRuleException or DocumentConflictException or DocumentWriteException {Uncertain:false});
+            problem=uncertain?"Результат не подтверждён. Сверьте журнал до повторной загрузки.":
+                e is DocumentRuleException?e.Message:"Запись отменена. Сверьте доступность и состав выписки.";
+        }
+        finally {generation++;busy=false;}
+        if(refresh!=null)await Notify();
+    }
+    private async Task Notify()
+    {
+        if(busy || refresh==null)return;
+        busy=true;
+        try
+        {
+            if(await JS.InvokeAsync<bool>("paymentSaved",life.Token,"",refresh)){refresh=null;problem=null;}
+            else problem="Выписка принята. Журнал не подтвердил обновление.";
+        }
+        catch(JSException){problem="Выписка принята. Перечитайте журнал.";}
+        finally{busy=false;}
+    }
+    /// <inheritdoc/>
+    public void Dispose(){life.Cancel();life.Dispose();}
+}

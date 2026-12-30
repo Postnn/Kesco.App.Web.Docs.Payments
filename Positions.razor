@@ -1,0 +1,348 @@
+@typeparam T where T:Payment
+@using MudBlazor.Extensions
+@inject IDialogService Dialogs
+@inject ISzDirectory Directory
+@using Microsoft.JSInterop
+@inject IJSRuntime JS
+@implements IDisposable
+@if(Vat || BudgetEnabled || !Rows.Rows.IsEmpty)
+{
+    <section class="pay-row pay-allocation" data-section="@Section">
+        @if(Rows.Rows.Length<=1 && !HasRaw)
+        {
+            var label=Vat?"Ставка НДС":"Статья бюджета";
+            var current=Rows.Rows.FirstOrDefault();
+            <div class="pay-inline-position">
+                <div class="pay-position-tools">
+                    @if(S.Editable)
+                    {
+                        <ClayButton Icon="@Icons.Material.Outlined.NoteAdd" Text="@(Vat?"Добавить позицию НДС":"Добавить позицию бюджета")"
+                            Disabled="Locked" OnClick="@(()=>Edit(null))"/>
+                    }
+                    <div class="pay-bare @(Vat?"pay-vat":"pay-budget")">
+                        <Lookup Label="@label" FieldKey="@Section" Filter="InlineFilter" Value="@(current?.Data.Item??ScalarVat)"
+                            Revision="S.Revision" Locked="Locked" Pick="InlineChoice"/>
+                    </div>
+                    @if(current!=null && S.Editable)
+                    {
+                        <ClayButton Text="Изменить позицию" Icon="@Icons.Material.Outlined.Edit" Disabled="Locked" OnClick="@(()=>Edit(current))"/>
+                        @if(current.Id!=null){@External(current)}
+                        <ClayButton Text="Удалить позицию" Icon="@Icons.Material.Outlined.Delete" Disabled="Locked" OnClick="@(()=>Remove(current))"/>
+                    }
+                </div>
+                @if(current!=null)
+                {
+                    <span>@current.Data.Amount.ToString("N2") @if(Vat){<span> · НДС @current.Data.Tax?.ToString("N2")</span>}</span>
+                    @if(current.Data.Amount!=S.Input.Body.Amount){<span role="alert">Сумма отличается от платежа.</span>}
+                }
+            </div>
+        }
+        else
+        {
+            <ClayDocumentSection TRow="DocumentRow<Allocation>" Id="@("pay-"+Section)" Title="@Title" Rows="Rows.Rows"
+                ReadOnly="@(!S.Editable)" AddDisabled="Locked" OrderBy="Sort" OnAdd="@(()=>Edit(null))">
+                <ColumnDefs>
+                    <ClayColumnDef ColumnId="1" SqlName="Item" DisplayName="@(Vat?"Ставка НДС":"Статья бюджета")"/>
+                    <ClayColumnDef ColumnId="2" SqlName="Amount" DisplayName="Сумма"/>
+                    @if(Vat){<ClayColumnDef ColumnId="3" SqlName="Tax" DisplayName="В том числе НДС"/>}
+                </ColumnDefs>
+                <Columns>
+                    <ClayColumn TEntity="DocumentRow<Allocation>" ColumnId="1" TextSelector="@(row=>Label(row.Data.Item))"/>
+                    <ClayColumn TEntity="DocumentRow<Allocation>" ColumnId="2">
+                        <CellTemplate Context="cell">
+                            @{
+                                var row=cell.Item;
+                                var path=Rows.CellKey(row.LocalId,"Amount");
+                                var baseline=row.Data.Amount.ToString("0.00");
+                            }
+                            <div data-clay-field="@path" @key="row.LocalId">
+                                <ClayTextBox Options='new(){ReadOnly=Locked,Required=true,DraftKey=path}'
+                                    Value="@S.Raw.GetValueOrDefault(path,baseline)" ValueChanged="@(x=>Amount(row,path,x))"/>
+                                @if(S.Raw.ContainsKey(path)){<span role="alert">Проверьте сумму строки</span>}
+                            </div>
+                        </CellTemplate>
+                    </ClayColumn>
+                    @if(Vat)
+                    {
+                        <ClayColumn TEntity="DocumentRow<Allocation>" ColumnId="3" TextSelector='@(row=>row.Data.Tax?.ToString("N2")??"Без НДС")'/>
+                    }
+                </Columns>
+                <RowActions Context="row">
+                    <span data-pay-position-actions>
+                        <ClayToolbarButton Options='new(){Text="В начало"}' Disabled="@(Locked || Rows.Rows[0].LocalId==row.LocalId)"
+                            OnClick="@(()=>Move(row))"/>
+                        <ClayToolbarButton Options='new(){Text="Изменить"}' Disabled="Locked" OnClick="@(()=>Edit(row))"/>
+                        @if(row.Id!=null){@External(row)}
+                        <ClayToolbarButton Options='new(){Text="Удалить"}' Disabled="Locked" OnClick="@(()=>Remove(row))"/>
+                    </span>
+                </RowActions>
+                <Summary>
+                    <strong>Итого @Rows.Rows.Sum(x=>x.Data.Amount).ToString("N2")</strong>
+                    @if(Vat){<span> · НДС @Rows.Rows.Sum(x=>x.Data.Tax)?.ToString("N2")</span>}
+                    @if(S.Input.Body.Amount is decimal total && total!=Rows.Rows.Sum(x=>x.Data.Amount))
+                    {
+                        var gap=total-Rows.Rows.Sum(x=>x.Data.Amount);
+                        <span class="pay-note">@(gap>0?"Не распределено":"Превышение") @Math.Abs(gap).ToString("N2")</span>
+                    }
+                </Summary>
+            </ClayDocumentSection>
+        }
+        @if(message!=null){<div class="pay-under pay-note" role="alert">@message</div>}
+    </section>
+}
+@code {
+    /// <summary>Редактор родителя.</summary>
+    [Parameter,EditorRequired] public DocumentPage<T> Page {get;set;}=null!;
+    /// <summary>Ключ набора.</summary>
+    [Parameter,EditorRequired] public string Section {get;set;}="";
+    [CascadingParameter] private ClayDocumentEvents Events {get;set;}=null!;
+    private DocumentSession<T> S=>Page.Session;
+    private bool Vat=>Section=="vat";
+    private string Title=>Vat?"Детали НДС":"Позиции по бюджету";
+    private bool Locked=>!S.Editable || S.Busy || Events.Lifetime.IsCancellationRequested;
+    private DocumentSection<Allocation> Rows=>S.Input.Sections.Get<Allocation>(Section);
+    private string? message;
+    private int? budgetRoot;
+    private bool BudgetEnabled=>budgetRoot>0;
+    private bool HasRaw=>Rows.Rows.Any(x=>S.Raw.ContainsKey(Rows.CellKey(x.LocalId,"Amount")));
+    private int? ScalarVat=>Vat?S.Input.Body.VatCode:null;
+    private DocumentLink? Contract=>S.Input.Links.DeclaredBases.FirstOrDefault(x=>x.FieldId is 451 or 463);
+    private SzFilter InlineFilter=>Vat?new("vat",vatDate,S.Input.Body.Payer,Other:S.Input.Body.Recipient):
+        new("budget",(S.Input.Body as DatedPayment)?.Paid??S.Input.Header.Date,BudgetEnabled?Contract?.BasisId:null){BudgetRoot=budgetRoot};
+    private readonly Dictionary<int,string> names=[];
+    private string Label(int id)=>names.GetValueOrDefault(id)??$"№ {id}";
+    private DateOnly vatDate;
+    private long generation;
+    private (DateOnly,DateOnly?,int?,int?,DocumentLinks,DocumentSection<Allocation>)? seen;
+
+    /// <inheritdoc/>
+    protected override async Task OnParametersSetAsync()
+    {
+        var input=S.Input;
+        var state=(input.Header.Date,(input.Body as DatedPayment)?.Paid,input.Body.Payer,input.Body.Recipient,input.Links,Rows);
+        if(seen==state)return;
+        seen=state;
+        var turn=++generation;
+        var token=Events.Lifetime;
+        var contract=Contract;
+        var rows=Rows;
+        message=null;
+        if(!Vat)budgetRoot=null;
+        names.Clear();
+        try
+        {
+            if(Vat)
+            {
+                var day=await VatDay();
+                if(generation!=turn || token.IsCancellationRequested)return;
+                vatDate=day;
+            }
+            else if(contract!=null)
+            {
+                var basis=(await Directory.Find(new("basis",input.Header.Date,contract.FieldId,Other:S.Source.Type.Code),"",contract.BasisId,token)).SingleOrDefault();
+                if(generation!=turn || token.IsCancellationRequested)return;
+                budgetRoot=basis?.Id==contract.BasisId?basis.SpecialBudget:null;
+            }
+            if(rows.Rows.IsEmpty || !Vat && !BudgetEnabled)return;
+            var filter=InlineFilter;
+            var options=await Directory.Find(filter,"",null,token);
+            if(generation!=turn || token.IsCancellationRequested)return;
+            foreach(var option in options)names[option.Id]=option.Title;
+            // Быстрый список ограничен. Подпись выбранной в дереве статьи может быть за его пределами.
+            foreach(var id in rows.Rows.Select(r=>r.Data.Item).Distinct().Where(id=>!names.ContainsKey(id)))
+            {
+                var item=(await Directory.Find(filter,"",id,token)).SingleOrDefault();
+                if(generation!=turn || token.IsCancellationRequested)return;
+                if(item?.Id==id)names[id]=item.Title;
+            }
+        }
+        catch(Exception){if(generation==turn && !token.IsCancellationRequested)message="Не удалось проверить источник позиций.";}
+    }
+
+    private async Task InlineChoice(Choice? choice)
+    {
+        if(Locked)return;
+        var row=Rows.Rows.FirstOrDefault();
+        if(choice==null)
+        {
+            if(row!=null)await Remove(row);
+            else if(Vat && ScalarVat!=null)await Apply(Rows);
+            return;
+        }
+        if(S.Input.Body.Payer==null || S.Input.Body.Amount is not >0)
+        {
+            message="Сначала выберите плательщика и укажите сумму.";
+            if(S.Input.Body.Amount is not >0)await JS.InvokeVoidAsync("clayDialogResult.focus",Events.Lifetime,"Amount");
+            return;
+        }
+        var amount=S.Input.Body.Amount.Value;
+        var value=new Allocation(choice.Id,amount,Vat?SzRules.Included(amount,choice.Fraction)??0:null);
+        await Apply(row==null?Rows.Add(value):Rows.Update(row.LocalId,value));
+    }
+    private static readonly Dictionary<string,Func<DocumentRow<Allocation>,IComparable?>> Sort=new()
+        { ["Item"]=r=>r.Data.Item,["Amount"]=r=>r.Data.Amount,["Tax"]=r=>r.Data.Tax };
+
+    private Task<DateOnly> VatDay()=>PaymentRules.VatDay(S.Input,async link=>DateOnly.FromDateTime(
+        (await Directory.Find(new("basis",S.Input.Header.Date,link.FieldId,Other:S.Source.Type.Code),"",link.BasisId,Events.Lifetime)).Single().Stamp??throw new DocumentRuleException("Нет даты основания.")));
+
+    private async Task Amount(DocumentRow<Allocation> row,string path,string? text)
+    {
+        if(Locked)return;
+        S.SetRaw(path,text??"");
+        if(!decimal.TryParse(text?.Replace(',','.'),NumberStyles.AllowDecimalPoint,CultureInfo.InvariantCulture,out var amount)
+           || amount<=0 || decimal.Round(amount,2)!=amount)
+        {
+            await Events.Changed();
+            return;
+        }
+        var revision=S.Revision;
+        var owner=S;
+        var line=row.Data with {Amount=amount};
+        try
+        {
+            if(Vat)
+            {
+                var date=await VatDay();
+                var body=S.Input.Body;
+                var rate=(await Directory.Find(new("vat",date,body.Payer,Other:body.Recipient),"",line.Item,Events.Lifetime)).SingleOrDefault();
+                if(Locked || S!=owner || S.Revision!=revision)return;
+                if(rate==null){message="Ставка недоступна на дату платежа.";await Events.Changed();return;}
+                line=line with {Tax=SzRules.Included(amount,rate.Fraction)??0};
+            }
+            else if(Rows.Rows.Length==1 && amount!=S.Input.Body.Amount)
+            {
+                message="Сумма единственной статьи должна совпадать с платежом.";
+                await Events.Changed();
+                return;
+            }
+        }
+        catch(Exception ex)
+        {
+            if(!Locked && S==owner && S.Revision==revision)
+            {
+                Events.Error("Не удалось проверить строку. Ввод сохранён.",ex);
+                await Events.Changed();
+            }
+            return;
+        }
+        S.SetRaw(path,null);
+        await Apply(Rows.Update(row.LocalId,line));
+    }
+
+    private DotNetObjectReference<Positions<T>>? receiver;
+    private (int Document,int? Row,long Version,Guid Local)? requested;
+    private bool editing;
+
+    private RenderFragment External(DocumentRow<Allocation> row)=>@<ClayButton Text="Открыть через окно позиции"
+        Icon="@Icons.Material.Outlined.OpenInNew" Disabled="@(Locked || editing)" OnClick="@(()=>ExternalOpen(row))"/>;
+
+    private async Task ExternalOpen(DocumentRow<Allocation> row)
+    {
+        if(Locked || editing || row.Id==null || S.Source.Id<=0 || !Rows.Rows.Contains(row))return;
+        receiver?.Dispose();
+        receiver=DotNetObjectReference.Create(this);
+        requested=(S.Source.Id,row.Id,S.Revision,row.LocalId);
+        var url=(Vat?"Position.aspx":"BudgetPosition.aspx")+$"?docid={S.Source.Id}&id={row.Id}";
+        if(!await JS.InvokeAsync<bool>("paymentPosition.open",Events.Lifetime,url,S.Source.Id,Section,row.Id,receiver))
+            message="Разрешите открытие окна.";
+    }
+
+    /// <summary>Только одно обращение окна к исходной строке той же редакции.</summary>
+    [JSInvokable]
+    public async Task<bool> OpenPositionAsync(int owner,string key,int? id)
+    {
+        var request=requested;
+        requested=null;
+        if(request is not {} call || Locked || editing || Section!=key || call.Document!=owner || call.Row!=id ||
+            call.Version!=S.Revision || owner!=S.Source.Id)return false;
+        var row=Rows.Rows.SingleOrDefault(x=>x.LocalId==call.Local && x.Id==id);
+        if(row==null || !await PaymentAccess.CurrentAsync(Page,Events) || Locked || S.Revision!=call.Version)return false;
+        await InvokeAsync(()=>Edit(row));
+        return true;
+    }
+
+    /// <inheritdoc/>
+    public void Dispose(){generation++;requested=null;receiver?.Dispose();}
+
+    private async Task Edit(DocumentRow<Allocation>? row)
+    {
+        if(editing || Locked)return;
+        editing=true;
+        try{await EditCore(row);}
+        finally{editing=false;}
+    }
+
+    private async Task EditCore(DocumentRow<Allocation>? row)
+    {
+        if(Locked)return;
+        var owner=S;
+        long revision=S.Revision;
+        var body=S.Input.Body;
+        var contract=S.Input.Links.DeclaredBases.FirstOrDefault(x=>x.FieldId is 451 or 463);
+        if(body.Payer==null || body.Amount is not >0){message="Сначала выберите плательщика и укажите сумму.";return;}
+        if(!Vat && (contract==null || !BudgetEnabled)){message="Для выбора статьи нужен договор с доступной статьёй бюджета.";return;}
+        var date=(body as DatedPayment)?.Paid??DateOnly.FromDateTime(DateTime.Today);
+        try { if(Vat)date=await VatDay(); }
+        catch(Exception){message="Не удалось проверить даты оснований.";return;}
+        if(await Events.InputRevisionAsync() is not long through || S!=owner || revision!=S.Revision || Locked)return;
+        var filter=Vat?new SzFilter("vat",date,body.Payer,Other:body.Recipient):InlineFilter;
+        bool Current()=>!Locked && owner==S && revision==S.Revision && (Vat || filter==InlineFilter);
+        async Task<bool> CurrentSelection()=>Current() && await PaymentAccess.CurrentAsync(Page,Events) && Current();
+        Events.Modal?.Invoke(true);
+        try
+        {
+            var args=new DialogParameters
+            {
+                [nameof(PositionDialog.Filter)]=filter with {Members=Rows.Rows.Where(x=>x!=row).Select(x=>x.Data.Item).ToArray()},
+                [nameof(PositionDialog.IsCurrent)]=(Func<Task<bool>>)CurrentSelection,
+                [nameof(PositionDialog.Initial)]=row?.Data,
+                [nameof(PositionDialog.DefaultAmount)]=Rows.Rows.IsEmpty?body.Amount:null
+            };
+            var dialog=await Dialogs.ShowExAsync<PositionDialog>(Title,args,ClayDocumentQuestions.Options());
+            using var cancel=Events.Lifetime.Register(()=>dialog.Close(DialogResult.Cancel()));
+            var result=await dialog.Result;
+            if(!await PaymentAccess.CurrentAsync(Page,Events) || result is not {Canceled:false,Data:Allocation line} ||
+                !Current())return;
+            var valid=(await Directory.Find(filter,"",line.Item,Events.Lifetime)).SingleOrDefault();
+            if(Rows.Rows.Any(x=>x!=row && x.Data.Item==line.Item) || valid==null || valid.Id!=line.Item || line.Amount<=0 || decimal.Round(line.Amount,2)!=line.Amount ||
+                Vat && (SzRules.Included(line.Amount,valid.Fraction)??0)!=line.Tax ||
+
+                !await CurrentSelection()){message="Состав изменился. Откройте строку повторно.";return;}
+            var changed=row==null?Rows.Add(line):Rows.Update(row.LocalId,line);
+            if(row!=null)S.SetRaw(Rows.CellKey(row.LocalId,"Amount"),null);
+            await Apply(changed,through,row);
+        }
+        catch(Exception ex) when(!Events.Lifetime.IsCancellationRequested){ Events.Error("Не удалось принять строку.",ex); }
+        finally { Events.Modal?.Invoke(false); }
+    }
+
+    private Task Move(DocumentRow<Allocation> row)
+    {
+        if(Locked || !Rows.Rows.Contains(row))return Task.CompletedTask;
+        S.Change(S.Input with { Sections=S.Input.Sections.With(Rows.MoveAfter(row.LocalId,Guid.Empty)) });
+        return Events.Changed();
+    }
+
+    private async Task Remove(DocumentRow<Allocation> row)
+    {
+        var owner=S;
+        var before=owner.Revision;
+        if(Locked || !Rows.Rows.Contains(row) || await Events.InputRevisionAsync() is not long through ||
+            owner!=S || S.Revision!=before || Locked)return;
+        var yes=await new ClayDocumentQuestions(Dialogs,true,modal:Events.Modal)
+            .ConfirmAsync(Title,$"Удалить строку на сумму {row.Data.Amount:N2}?",Events.Lifetime);
+        if(await PaymentAccess.CurrentAsync(Page,Events) && yes && !Locked && S==owner && S.Revision==before && Rows.Rows.Contains(row))
+            await Apply(Rows.Remove(row.LocalId),through,row);
+    }
+
+    private Task Apply(DocumentSection<Allocation> next,long? through=null,DocumentRow<Allocation>? replaced=null)
+    {
+        message=null;
+        var accepted=new List<string>();
+        if(replaced!=null)accepted.Add(Rows.CellKey(replaced.LocalId,"Amount"));
+        var input=PaymentRules.Distribute(S.Input,next);
+        if(input.Body.Amount!=S.Input.Body.Amount)accepted.Add("Amount");
+        S.Change(input);
+        return Events.ReconcileAsync(through,[..accepted]);
+    }
+}

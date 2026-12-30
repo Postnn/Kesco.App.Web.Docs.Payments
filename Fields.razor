@@ -1,0 +1,566 @@
+@typeparam T where T:Payment
+@inject ISzDirectory Directory
+@inject DocumentDefinition<T> Definition
+@inject PaymentImport Import
+@inject IBankJournal JournalService
+@inject PaymentBases Bases
+@inject IConfiguration Configuration
+@inject NavigationManager Nav
+@inject IDocumentStore<T> Store
+@inject Clayzor.Lib.Web.Controls.Services.ClayFormWindowService Windows
+@inject IDialogService Dialogs
+@{
+    var m=Model;
+    var pp=m as PaymentOrder;
+}
+<section class="payment" data-type="@Definition.Map.Type">
+    @if(Page is PaymentPage<T> {Hint:{ } hint} && S.Modified)
+    {
+        <ClayAlert Severity="Severity.Info" Message="@hint"/>
+    }
+    @if(Page is PaymentPage<T> {ExchangeStatus:{Length:>0} exchange})
+    {
+        <ClayAlert Severity="Severity.Info" Message="@exchange"/>
+    }
+    <div class="paper">
+        @if(m is DatedPayment dated)
+        {
+            <div class="dates">
+                <ClayDatePicker Options='new(){Label="Поступило",LabelPlacement=ClayLabelPlacement.Left,Required=true,ReadOnly=Locked,DraftKey="Received"}'
+                    Value="dated.Received?.ToDateTime(default)" ValueChanged="@(x=>Set(dated with {Received=Date(x)}))"/>
+                <ClayDatePicker Options='new(){Label="Списано",LabelPlacement=ClayLabelPlacement.Left,Required=true,ReadOnly=Locked,DraftKey="Paid"}'
+                    Value="dated.Paid?.ToDateTime(default)" ValueChanged="@(x=>Paid(dated,Date(x)))"/>
+                @if(pp!=null){<span class="code">0401060</span>}
+            </div>
+        }
+        <div class="heading">
+            <strong>@(pp!=null?"ПЛАТЁЖНОЕ ПОРУЧЕНИЕ":m is SwiftTransfer?"SWIFT":"МЕМОРИАЛЬНЫЙ ОРДЕР") № @S.Input.Header.Number</strong>
+            <span>@S.Input.Header.Date.ToString("dd.MM.yyyy")</span>
+            @if(pp!=null){<span>Вид платежа</span>}
+        </div>
+        @if(pp!=null)
+        {
+            <div class="words"><span>Сумма прописью</span><strong>@Rubles.Words(m.Amount)</strong></div>
+        }
+        <div class="ledger">
+            <div class="cell">
+                @Party(true)
+            </div>
+            <div class="cell">
+                <div data-clay-field="Amount"><ClayNumber Options='Num("Сумма","Amount")' Value="m.Amount" ValueChanged="Amount"/></div>
+                @Account(true)
+            </div>
+            @if(pp!=null)
+            {
+                @Bank(pp,true)
+                @Bank(pp,false)
+            }
+            <div class="cell">@Party(false)</div>
+            <div class="cell">
+                @Account(false)
+                @if(pp!=null)
+                {
+                    <div class="operations"><span>Вид оп.</span><b>01</b><span>Срок плат.</span><span></span>
+                        <span>Наз. пл.</span><span></span><span>Очер. плат.</span><span></span>
+                        <span>Код</span><span></span><span>Рез. поле</span><span></span></div>
+                }
+            </div>
+        </div>
+        @if(pp!=null)
+        {
+            <div class="taxes">
+                @Text("КБК","Kbk",pp.Kbk,x=>((PaymentOrder)(Payment)Model) with {Kbk=x})
+                <div class="territory">ОКАТО<br/>@pp.Okato</div>
+                @Text("Период","Period",pp.Period,x=>((PaymentOrder)(Payment)Model) with {Period=x})
+            </div>
+        }
+        else
+        {
+            <div class="extras">
+                <Lookup Label="Валюта" FieldKey="Currency" Filter='new("currency",Day)' Locked="Locked" Revision="S.Revision" Value="m.Currency" Pick="Currency"/>
+                @if(m is SwiftTransfer swift)
+                {
+                    <ClayNumber Options='Num("Поступило","Credit")' Value="swift.Credit" ValueChanged="@(x=>Set(PaymentRules.Credit(swift,x)))"/>
+                    @if(swift.Credit!=null && swift.Amount!=null && swift.Credit!=swift.Amount)
+                    {
+                        <div data-clay-field="LossBearer">
+                            <MudRadioGroup T="int?" Value="swift.LossBearer" ValueChanged="@(x=>Set(swift with {LossBearer=x}))" Disabled="Locked">
+                                Плательщик потерь
+                                <MudRadio T="int?" Value="1">Плательщик</MudRadio>
+                                <MudRadio T="int?" Value="2">Получатель</MudRadio>
+                            </MudRadioGroup>
+                        </div>
+                    }
+                }
+            </div>
+        }
+        <div class="purpose" data-clay-field="Purpose">
+            <ClayTextArea Options='new(){Label="Назначение платежа",Required=true,ReadOnly=Locked,DraftKey="Purpose"}'
+                Value="@m.Purpose" ValueChanged='@(x=>Set(Model with {Purpose=x??""}))'/>
+            @if(m is DatedPayment && m.Purpose.Length>0){<small class="@(m.Purpose.Length>210?"warning":"")">@m.Purpose.Length / 210</small>}
+        </div>
+    </div>
+    <div class="extras">
+        <ClayNumber Options='new(){Label="Курс",ReadOnly=true,Precision=8}' Value="m.Rate"/>
+        @if(m.Rate is >0 and not 1 && m.Amount!=null){<span>Сумма в у. е. @((m.Amount/m.Rate)?.ToString("N2"))</span>}
+        @if(S.Editable){<ClayToolbarButton Options='new(){Text="Поменять стороны",Icon=Icons.Material.Outlined.SwapHoriz}' Disabled="@(Locked || pp?.WithoutAccount==true)" OnClick="Swap"/>}
+        <span>В том числе НДС · @((m.Tax??0).ToString("N2"))</span>
+        @if(pp!=null)
+        {
+            <MudCheckBox T="bool" Value="@(pp.WithoutAccount==true)" ValueChanged="@(x=>WithoutAccount(pp,x))" Disabled="Locked"
+                Label="Оплата без открытия счёта"/>
+        }
+    </div>
+    @if(m is not MemorialOrder)
+    {
+        <div class="extras">
+            @Represented(true)
+            @Represented(false)
+        </div>
+    }
+    @if(hasBank && pp!=null && pp.Purpose.Length>210 && !S.Source.HasForm)
+    {
+        <ClayAlert Severity="Severity.Warning" Message="Назначение длиннее 210 символов. При переносе в банк оно может быть усечено. В документе сохраняется полный текст."/>
+    }
+    @if(accountWarning!=null){<ClayAlert Severity="Severity.Warning" Message="@accountWarning"/>}
+    @if(problem!=null){<ClayAlert Severity="Severity.Warning" Message="@problem"/>}
+    <Positions T="T" Page="Page" Section="vat"/>
+    @if(m is not MemorialOrder){<Positions T="T" Page="Page" Section="budget"/>}
+    @if(S.Source.HasForm)
+    {
+        <div class="extras">
+            <ClayToolbarButton Options='new(){Text="Создать копию"}' Disabled="@(S.Busy || S.Blocked || S.Modified)" OnClick="Copy"/>
+            @if(canFinance)
+            {
+                <ClayToolbarButton Options='new(){Text="Создать фин. операцию"}' Disabled="@(S.Busy || S.Blocked || S.Modified)" OnClick="Finance"/>
+            }
+        </div>
+    }
+    <details class="bases" open="@(S.Input.Links.Items.Length>0)">
+        <summary>Основания · @S.Input.Links.Items.Length</summary>
+        @if(Page is PaymentPage<T> {PreviousAgreement:int prior} && S.Editable &&
+            !S.Input.Links.DeclaredBases.Any(x=>x.FieldId is 451 or 783))
+        {
+            <ClayToolbarButton Options='new(){Text=$"Предложенный договор № {prior}"}' Disabled="Locked"
+                OnClick="@(()=>Add(Definition.Bases.Single(x=>x.FieldId is 451 or 783),new Choice{Id=prior}))"/>
+        }
+        @if(S.Editable && Model is not MemorialOrder && !S.Input.Links.DeclaredBases.Any(x=>x.FieldId is 494 or 673))
+        {
+            <ClayToolbarButton Options='new(){Text="Подобрать счёт на предоплату"}' Disabled="@(Locked || Model.Amount is not >0)" OnClick="FindAdvance"/>
+        }
+        @foreach(var rule in Definition.Bases)
+        {
+            var field=S.Source.Type.Fields.Single(x=>x.Id==rule.FieldId);
+            <div class="basis" @key="field.Id">
+                @if(S.Editable)
+                {
+                    <Lookup Label="@field.Label" FieldKey="@($"base-{field.Id}")" Required="false" Revision="S.Revision"
+                        Locked="Locked" Filter='new("basis",Day,field.Id,Other:Definition.Map.Type)' Pick="@(x=>Add(rule,x))"/>
+                }
+                else{<span>@field.Label</span>}
+                @foreach(var link in S.Input.Links.Items.Where(x=>x.FieldId==rule.FieldId))
+                {
+                    <span>@(link.BasisType>0?captions.GetValueOrDefault(link.BasisId,"Проверка основания…"):"Основание недоступно")</span>
+                    @if(S.Editable){<ClayToolbarButton Options='new(){Text="Снять"}' Disabled="Locked" OnClick="@(()=>Remove(link))"/>}
+                }
+            </div>
+        }
+    </details>
+</section>
+@code {
+    /// <summary>Редактор текущей ЭФ.</summary>
+    [Parameter,EditorRequired] public DocumentPage<T> Page {get;set;}=null!;
+    [CascadingParameter] private ClayDocumentEvents Events {get;set;}=null!;
+    private DocumentSession<T> S=>Page.Session;
+    private T Model=>S.Input.Body;
+    private bool Locked=>!S.Editable || S.Busy || Events.Lifetime.IsCancellationRequested;
+    private DateOnly Day=>PaymentRules.Day(Model,S.Input.Header.Date);
+    private bool canFinance;
+    private bool hasBank;
+    private string? accountWarning;
+    private DocumentLinks? shown;
+    private IReadOnlyDictionary<int,string> captions=new Dictionary<int,string>();
+    private int? payerBank,recipientBank;
+    private Choice? payerStore,recipientStore;
+    private (DateOnly Day,int? Currency,int? Payer,int? Recipient,int? Debit,int? Credit)? previous;
+    private long reads;
+    private static readonly string[] PartyColumns=["","For","Name","Inn","Kpp","Account","Number","Bank","BankName","Branch","Bic","Clearing"];
+    private static string[] Paths(bool payer)=>PartyColumns.Select(x=>(payer?"Payer":"Recipient")+x).ToArray();
+    private SzFilter AccountFilter(bool payer,int? keeper=null)=>new("payment-account",Day,payer?Model.Payer:Model.Recipient,Model.Currency,keeper,Definition.Map.Type);
+    private SzFilter Banks(bool payer)=>new("payment-bank",Day,payer?Model.Payer:Model.Recipient,Model.Currency,Kind:Definition.Map.Type);
+    private int? BankId(bool payer)=>payer?(Model as DatedPayment)?.PayerBank??payerBank:recipientBank;
+
+    /// <inheritdoc/>
+    protected override async Task OnParametersSetAsync()
+    {
+        var m=Model;
+        var links=S.Input.Links;
+        if(shown!=links)
+        {
+            shown=links;
+            captions=new Dictionary<int,string>();
+            try
+            {
+                var fresh=await Bases.Captions(links,Events.Lifetime);
+                if(shown!=links)return;
+                captions=fresh;
+                canFinance=DirectoryLinks.Address(Configuration,"transaction_payment")!=null &&
+                    await Bases.Finance(S.Source,Events.Lifetime);
+            }
+            catch(Exception){if(shown==links)problem="Не все сведения об основаниях доступны.";}
+        }
+        if(m!=Model)return;
+        var state=(Day,m.Currency,m.Payer,m.Recipient,m.PayerAccount,m.RecipientAccount);
+        if(previous==state)return;
+        previous=state;
+        var ticket=++reads;
+        payerStore=recipientStore=null;
+        accountWarning=null;
+        hasBank=false;
+        if(m.PayerAccount!=null)payerBank=null;
+        if(m.RecipientAccount!=null)recipientBank=null;
+        async Task<Choice?> Find(bool payer,int? id)=>id==null?null:
+            (await Directory.Find(AccountFilter(payer),"",id,Events.Lifetime)).SingleOrDefault();
+        try
+        {
+            var first=await Find(true,m.PayerAccount);
+            if(ticket!=reads || Events.Lifetime.IsCancellationRequested)return;
+            var second=await Find(false,m.RecipientAccount);
+            if(ticket!=reads || Events.Lifetime.IsCancellationRequested)return;
+            payerStore=first;
+            recipientStore=second;
+            if(m.PayerAccount!=null)payerBank=first?.Bank;
+            if(m.RecipientAccount!=null)recipientBank=second?.Bank;
+            if(m.PayerAccount!=null && first==null || m.RecipientAccount!=null && second==null)
+                accountWarning="Счёт недоступен на дату платежа. Проверьте владельца, валюту и период.";
+            else if(m is not PaymentOrder && m.Currency!=183 && new[]{first,second}.Any(x=>x!=null && string.IsNullOrWhiteSpace(x.Swift)))
+                accountWarning="У банка не указан SWIFT.";
+            else if(m.Currency==183 && new[]{first,second}.Any(x=>x!=null && (x.Country!=188 || string.IsNullOrWhiteSpace(x.Bic))))
+                accountWarning="Проверьте страну и БИК банка для рублёвого платежа.";
+            if(m is PaymentOrder && !S.Source.HasForm && first!=null && m.Payer!=null)
+            {
+                var clients=await JournalService.Clients(Events.Lifetime);
+                if(ticket!=reads || Events.Lifetime.IsCancellationRequested || m!=Model)return;
+                hasBank=clients.Count(x=>x.Organization==m.Payer && x.Bank==first.Bank)==1;
+                if(hasBank && S.Source.Type is {NumberMode:NumberMode.Optional,CanGenerate:true} &&
+                    S.Input.Header is {Choice:NumberChoice.Without,Number.Length:0} && !Locked)
+                {
+                    S.Change(S.Input with {Header=S.Input.Header with {Choice=NumberChoice.Generate}});
+                    await Events.Changed();
+                }
+            }
+        }
+        catch(Exception) when(!Events.Lifetime.IsCancellationRequested)
+        {
+            if(ticket==reads)problem="Не удалось проверить счета. Сохранены реквизиты платежа.";
+        }
+    }
+
+    private RenderFragment BankPicker(bool payer)=>@<div>
+        <Lookup Label="@(payer?"Банк плательщика":"Банк получателя")" FieldKey="@(payer?"PayerBank":"RecipientBank")"
+            Revision="S.Revision" Filter="Banks(payer)" Required="false" Locked="Locked" Value="BankId(payer)"
+            Hint="Название, БИК, к/с или SWIFT" Pick="@(x=>ChooseBank(payer,x))"/>
+        @if(Model is not PaymentOrder && (payer?payerStore:recipientStore) is {} store)
+        {
+            <small>@(Model.Currency==183?$"БИК {store.Bic} · к/с {store.Clearing}":$"SWIFT {store.Swift}") · @store.Branch</small>
+        }
+    </div>;
+
+    private async Task ChangeParty(bool payer,Choice? person)
+    {
+        var owner=S;
+        var rev=owner.Revision;
+        if(Locked || await Events.InputRevisionAsync() is not long through || S!=owner || rev!=S.Revision || Locked)return;
+        var value=PaymentParties.Person(Model,payer,person);
+        var represented=payer?Model.PayerFor:Model.RecipientFor;
+        if(Model is not MemorialOrder && represented!=null && represented!=(payer?Model.Payer:Model.Recipient))
+            value=payer?value with {PayerFor=represented}:value with {RecipientFor=represented};
+        if(person!=null)
+        {
+            var options=await Directory.Find(AccountFilter(payer) with {Manager=person.Id},"",null,Events.Lifetime);
+            if(S!=owner || rev!=S.Revision || Locked)return;
+            if(options.Length==1)value=PaymentParties.Account(value with {Currency=value.Currency??options[0].Currency},payer,options[0]);
+        }
+        if(payer)payerBank=null;else recipientBank=null;
+        problem=person is {Verified:false}?"Карточка лица не проверена. Сверьте реквизиты.":null;
+        S.Change(S.Input with {Body=(T)value});
+        await Events.ReconcileAsync(through,Paths(payer));
+    }
+
+    private async Task ChooseBank(bool payer,Choice? bank)
+    {
+        var owner=S;
+        var rev=owner.Revision;
+        if(Locked || await Events.InputRevisionAsync() is not long through || S!=owner || rev!=S.Revision || Locked)return;
+        var value=PaymentParties.Account(Model,payer,null);
+        var disabled=payer && Model is PaymentOrder {WithoutAccount:true};
+        if(bank!=null && !disabled && (payer?Model.Payer:Model.Recipient)!=null)
+        {
+            var options=await Directory.Find(AccountFilter(payer,bank.Id),"",null,Events.Lifetime);
+            if(S!=owner || rev!=S.Revision || Locked)return;
+            if(options.Length==1)value=PaymentParties.Account(value with {Currency=value.Currency??options[0].Currency},payer,options[0]);
+        }
+        if(payer)payerBank=bank?.Id;else recipientBank=bank?.Id;
+        if(value is DatedPayment dated && payer)value=dated with {PayerBank=bank?.Id};
+        if(value is PaymentOrder o)
+            value=payer?o with {PayerBankName=bank?.Name??"",PayerBic=bank?.Bic??"",PayerClearing=bank?.Clearing??""}:
+                o with {RecipientBankName=bank?.Name??"",RecipientBic=bank?.Bic??"",RecipientClearing=bank?.Clearing??""};
+        S.Change(S.Input with {Body=(T)value});
+        await Events.ReconcileAsync(through,Paths(payer)[5..]);
+    }
+
+    private async Task ChooseAccount(bool payer,Choice? account)
+    {
+        var owner=S;
+        var revision=S.Revision;
+        if(Locked || await Events.InputRevisionAsync() is not long through || S!=owner || revision!=S.Revision || Locked)return;
+        var value=PaymentParties.Account(Model,payer,account);
+        if(account!=null)value=value with {Currency=value.Currency??account.Currency};
+        if(payer)payerBank=account?.Bank;else recipientBank=account?.Bank;
+        S.Change(S.Input with {Body=(T)value});
+        await Events.ReconcileAsync(through,Paths(payer)[5..]);
+    }
+
+    private async Task Swap()
+    {
+        var owner=S;
+        var revision=S.Revision;
+        if(Locked || await Events.InputRevisionAsync() is not long through || owner!=S || S.Revision!=revision || Locked)return;
+        var value=PaymentParties.Swap(Model,recipientBank);
+        (payerBank,recipientBank)=(recipientBank,BankId(true));
+        S.Change(S.Input with {Body=(T)value});
+        await Events.ReconcileAsync(through,[..Paths(true),..Paths(false)]);
+    }
+
+    private string? problem;
+    private long turn;
+    private static DateOnly? Date(DateTime? x)=>x.HasValue?DateOnly.FromDateTime(x.Value):null;
+    private ClayNumberOptions Num(string caption,string key)=>new(){Label=caption,LabelPlacement=ClayLabelPlacement.Left,Required=true,Precision=2,ReadOnly=Locked,DraftKey=key,HideSpinButtons=true};
+    private RenderFragment Text(string caption,string key,string text,Func<string,Payment> change)=>@<div data-clay-field="@key">
+        <ClayTextBox Options='new(){Label=caption,LabelPlacement=ClayLabelPlacement.Left,ReadOnly=Locked,DraftKey=key,Immediate=true}' Value="@text" ValueChanged='@(x=>Set(change(x??"")))'/>
+    </div>;
+    private RenderFragment Party(bool payer)=>@<div class="party">
+        @{
+            var m=Model;
+            var prefix=payer?"Payer":"Recipient";
+            var title=payer?"Плательщик":"Получатель";
+        }
+        <div class="ids">
+            @Text("ИНН",prefix+"Inn",payer?m.PayerInn:m.RecipientInn,x=>payer?Model with {PayerInn=x}:Model with {RecipientInn=x})
+            @if(m is PaymentOrder o)
+            {
+                @Text("КПП",prefix+"Kpp",payer?o.PayerKpp:o.RecipientKpp,x=>payer?((PaymentOrder)(Payment)Model) with {PayerKpp=x}:((PaymentOrder)(Payment)Model) with {RecipientKpp=x})
+            }
+        </div>
+        <Lookup Label="@title" FieldKey="@prefix" Filter='new("payment-party",Day)' Revision="S.Revision" Locked="Locked"
+            Value="@(payer?m.Payer:m.Recipient)" Pick="@(x=>ChangeParty(payer,x))" Hint="Имя, ИНН или КПП"/>
+        @Text("Наименование",prefix+"Name",payer?m.PayerName:m.RecipientName,x=>payer?Model with {PayerName=x}:Model with {RecipientName=x})
+    </div>;
+    private RenderFragment Represented(bool payer)=>@<div>
+        @{
+            var id=payer?Model.Payer:Model.Recipient;
+            var other=payer?Model.PayerFor:Model.RecipientFor;
+        }
+        <Lookup Label="@(payer?"За плательщика":"За получателя")" Required="false" FieldKey="@(payer?"PayerFor":"RecipientFor")"
+            Filter='new("payment-party",Day)' Revision="S.Revision" Locked="@(Locked || id==null)" Value="@(id==other?null:other)"
+            Pick="@(x=>Set(payer?Model with {PayerFor=x?.Id??id}:Model with {RecipientFor=x?.Id??id}))"/>
+    </div>;
+    private RenderFragment Account(bool payer)=>@<div class="account">
+        @{
+            var m=Model;
+            var id=payer?m.Payer:m.Recipient;
+            var prefix=payer?"Payer":"Recipient";
+            var disabled=payer && m is PaymentOrder {WithoutAccount:true};
+        }
+        <Lookup Label="Сч. №" FieldKey="@(prefix+"Account")" Required="@(m is PaymentOrder && !disabled)"
+            Filter="AccountFilter(payer,BankId(payer))" Revision="S.Revision"
+            Locked="@(Locked || disabled || id==null)" Value="@(payer?m.PayerAccount:m.RecipientAccount)"
+            Pick="@(x=>ChooseAccount(payer,x))" Project="@(x=>x.Number)"/>
+        @if(m is not PaymentOrder){@BankPicker(payer)}
+        @Text("Счёт в платеже",prefix+"Number",payer?m.PayerNumber:m.RecipientNumber,x=>payer?Model with {PayerNumber=x}:Model with {RecipientNumber=x})
+    </div>;
+    private RenderFragment Bank(PaymentOrder o,bool payer)=>@<div style="display:contents">
+        @{
+            var prefix=payer?"Payer":"Recipient";
+        }
+        <div class="cell">
+            @BankPicker(payer)
+            @Text("Наименование",prefix+"BankName",payer?o.PayerBankName:o.RecipientBankName,x=>payer?((PaymentOrder)(Payment)Model) with {PayerBankName=x}:((PaymentOrder)(Payment)Model) with {RecipientBankName=x})
+            @Text("Отделение",prefix+"Branch",payer?o.PayerBranch:o.RecipientBranch,x=>payer?((PaymentOrder)(Payment)Model) with {PayerBranch=x}:((PaymentOrder)(Payment)Model) with {RecipientBranch=x})
+        </div>
+        <div class="cell">
+            @Text("БИК",prefix+"Bic",payer?o.PayerBic:o.RecipientBic,x=>payer?((PaymentOrder)(Payment)Model) with {PayerBic=x}:((PaymentOrder)(Payment)Model) with {RecipientBic=x})
+            @Text("Кор. счёт",prefix+"Clearing",payer?o.PayerClearing:o.RecipientClearing,x=>payer?((PaymentOrder)(Payment)Model) with {PayerClearing=x}:((PaymentOrder)(Payment)Model) with {RecipientClearing=x})
+        </div>
+    </div>;
+    private Task Set(Payment value)
+    {
+        if(Locked)return Task.CompletedTask;
+        S.Change(S.Input with {Body=(T)value});
+        return Events.Changed();
+    }
+    private async Task Paid(DatedPayment x,DateOnly? day)
+    {
+        var owner=S;
+        var revision=S.Revision;
+        if(Locked || Model!=x || await Events.InputRevisionAsync() is not long through || S!=owner || S.Revision!=revision || Locked)return;
+        var updated=x with {Paid=day,Received=x.Received==x.Paid?day:x.Received};
+        var data=S.Input with {Body=(T)(Payment)updated};
+        try
+        {
+            if(day!=null && data.Links.DeclaredBases.Any())data=await Bases.Recalculate(data,Events.Lifetime);
+            if(S!=owner || S.Revision!=revision || Locked)return;
+            S.Change(data);
+            await Events.ReconcileAsync(through,x.Received==x.Paid?["Received"]:[]);
+        }
+        catch(Exception ex){if(S==owner && S.Revision==revision)Events.Error("Не удалось пересчитать дату оплаты.",ex);}
+    }
+    private Task WithoutAccount(PaymentOrder order,bool yes)=>Set(((PaymentOrder)PaymentParties.Account(order,true,null)) with {WithoutAccount=yes});
+    private async Task Currency(Choice? currency)
+    {
+        var owner=S;
+        var revision=S.Revision;
+        if(Locked || await Events.InputRevisionAsync() is not long through || S!=owner || revision!=S.Revision || Locked)return;
+        payerBank=recipientBank=null;
+        var value=PaymentParties.Account(PaymentParties.Account(Model,true,null),false,null) with {Currency=currency?.Id};
+        S.Change(S.Input with {Body=(T)value});
+        await Events.ReconcileAsync(through,[..Paths(true)[5..],..Paths(false)[5..]]);
+    }
+    private async Task Amount(decimal? amount)
+    {
+        if(Locked)return;
+        var owner=S;
+        var generation=++turn;
+        var input=S.Input with {Body=PaymentRules.Debit(Model,amount)};
+        if(Model is not MemorialOrder && amount>0)
+        {
+            var budget=input.Sections.Get<Allocation>("budget");
+            if(budget.Rows is [var line] && amount>line.Data.Amount)
+                input=input with {Sections=input.Sections.With(budget.Update(line.LocalId,line.Data with {Amount=amount.Value}))};
+        }
+        S.Change(input);
+        var revision=S.Revision;
+        var lines=input.Sections.Get<Allocation>("vat");
+        if(lines.Rows.Length==1 && amount>0)
+        {
+            var row=lines.Rows[0];
+            Choice? rate;
+            try
+            {
+                var day=await PaymentRules.VatDay(input,async link=>DateOnly.FromDateTime(
+                    (await Directory.Find(new("basis",input.Header.Date,link.FieldId,Other:Definition.Map.Type),"",link.BasisId,Events.Lifetime))
+                    .Single().Stamp??throw new DocumentRuleException("Нет даты основания.")));
+                rate=(await Directory.Find(new("vat",day,input.Body.Payer,Other:input.Body.Recipient),"",row.Data.Item,Events.Lifetime)).SingleOrDefault();
+            }
+            catch(Exception)
+            {
+                if(generation==turn && S==owner && revision==S.Revision && !Locked)
+                {
+                    problem="Пересчёт НДС не выполнен. Проверьте сумму позиции и дату основания.";
+                    await Events.Changed();
+                }
+                return;
+            }
+            if(generation!=turn || S!=owner || S.Revision!=revision || Locked)return;
+            if(rate==null)problem="Ставка недоступна на дату НДС.";
+            else S.Change(PaymentRules.Distribute(input,lines.Update(row.LocalId,new(row.Data.Item,amount.Value,SzRules.Included(amount.Value,rate.Fraction)??0))));
+        }
+        await Events.Changed();
+    }
+    private async Task Add(BasisRule rule,Choice? choice)
+    {
+        if(choice==null || Locked)return;
+        var owner=S;
+        var revision=S.Revision;
+        var data=S.Input;
+        problem=null;
+        bool Current()=>S==owner && revision==S.Revision && !Locked;
+        try
+        {
+            if(await Events.InputRevisionAsync() is not long through || !Current())return;
+            Action? accept=null;
+            if(rule.FieldId is 50 or 492)
+            {
+                if(!S.Source.HasForm && !data.Links.DeclaredBases.Any(x=>x.FieldId==rule.FieldId) &&
+                   data.Sections.Items.Any(x=>x.Modified))
+                    throw new DocumentRuleException("До заполнения по первой СЗ очистите введённые позиции или откройте новую форму.");
+                (data,accept)=await Import.Fill(Definition,S.Source,data,new(choice.Id,rule.FieldId,null,null,null,false,null),
+                    ((PaymentPage<T>)Page).Origin,Events.Lifetime);
+            }
+            else data=await Bases.Add(Definition,data,choice.Id,rule.FieldId,Events.Lifetime);
+            if(!Current())return;
+            if(data.Body!=Model || data.Header!=S.Input.Header || data.Sections!=S.Input.Sections)
+            {
+                var confirm=new ClayDocumentQuestions(Dialogs,true,modal:Events.Modal);
+                if(!await confirm.ConfirmAsync("Применить данные основания?",
+                    $"Плательщик {data.Body.PayerName}, получатель {data.Body.RecipientName}. Сумма {data.Body.Amount:N2}. "+
+                    $"Назначение «{data.Body.Purpose}». Проверьте замену реквизитов и распределения.",Events.Lifetime) || !Current())return;
+            }
+            if(!await PaymentAccess.CurrentAsync(Page,Events) || !Current())return;
+            var replaced=data.Body!=Model;
+            S.Change(data);
+            accept?.Invoke();
+            await Events.ReconcileAsync(through,replaced?[..Paths(true),..Paths(false),"Amount","Credit","Purpose","Kbk","Period","description"]:[]);
+        }
+        catch(DocumentRuleException e){if(Current())problem=e.Message;}
+        catch(Exception ex){if(Current())Events.Error("Не удалось проверить основание.",ex);}
+    }
+
+    private async Task Remove(DocumentLink item)
+    {
+        if(Locked || item.FieldId==null)return;
+        var owner=S;
+        var revision=S.Revision;
+        try
+        {
+            if(!await new ClayDocumentQuestions(Dialogs,true,modal:Events.Modal).ConfirmAsync("Снять основание",
+                "Убрать связь с документом? Перенесённые суммы и позиции останутся для ручной сверки.",Events.Lifetime) ||
+                !await PaymentAccess.CurrentAsync(Page,Events) || owner!=S || revision!=S.Revision || Locked)return;
+            var links=await Bases.Remove(S.Input.Links,item,Events.Lifetime);
+            var proposed=await Bases.Recalculate(S.Input with {Links=links},Events.Lifetime);
+            if(owner!=S || revision!=S.Revision || Locked)return;
+            S.Change(proposed);
+            await Events.Changed();
+        }
+        catch(DocumentRuleException e){if(owner==S && revision==S.Revision)problem=e.Message;}
+        catch(Exception ex){if(owner==S && revision==S.Revision)Events.Error("Не удалось проверить связи.",ex);}
+    }
+
+    private async Task FindAdvance()
+    {
+        var owner=S;
+        var revision=S.Revision;
+        try
+        {
+            var id=await Bases.Advance(Model,Events.Lifetime);
+            if(owner!=S || revision!=S.Revision || Locked)return;
+            if(id==null){problem="Нет единственного счёта на предоплату.";return;}
+            await Add(Definition.Bases.Single(x=>x.FieldId is 494 or 673),new(){Id=id.Value,Kind=2283});
+        }
+        catch(Exception ex){if(owner==S && revision==S.Revision)Events.Error("Поиск счёта недоступен.",ex);}
+    }
+
+    private async Task Finance()
+    {
+        var owner=S;
+        var source=S.Source;
+        if(!canFinance || S.Busy || S.Modified || S.Blocked || !source.Signs.Finished)return;
+        try
+        {
+            var current=await Store.ReadAsync(source.Id,Events.Lifetime);
+            if(!source.SameVersion(current) || !await Bases.Finance(current,Events.Lifetime) ||
+                owner!=S || S.Source!=source || S.Busy || S.Modified || S.Blocked)throw new DocumentConflictException();
+            var root=DirectoryLinks.Address(Configuration,"transaction_payment")??throw new DocumentRuleException("Не задан адрес финансовой операции.");
+            if(new Uri(root).Query!="" || !await Windows.OpenAsync(QueryHelpers.AddQueryString(root,"docid",source.Id.ToString()),
+                "payments.finance."+source.Id,Events.Lifetime))problem="Проверьте адрес и разрешение открытия окна.";
+        }
+        catch(Exception ex){if(owner==S)Events.Error("Переход к финансовой операции не подтверждён.",ex);}
+    }
+
+    private async Task Copy()
+    {
+        if(S.Source.Id<=0 || S.Modified || S.Busy || S.Blocked || !await PaymentAccess.CurrentAsync(Page,Events))return;
+        if(!await Windows.OpenAsync(Nav.ToAbsoluteUri($"f{Definition.Map.Type}.aspx?parentid={S.Source.Id}").ToString(),
+            "payments.copy."+Guid.NewGuid().ToString("N"),Events.Lifetime))problem="Разрешите открытие окна.";
+    }
+}

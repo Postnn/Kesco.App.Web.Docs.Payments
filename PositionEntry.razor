@@ -1,0 +1,37 @@
+@page "/Position.aspx"
+@page "/BudgetPosition.aspx"
+@using Microsoft.JSInterop
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+@inject PaymentBases Bases
+
+<PageTitle>@Caption</PageTitle>
+<ClayPageHeader Title="@Caption"/>
+@if(problem!=null){<ClayAlert Severity="Severity.Warning" Message="@problem"/>}
+@if(status!=null){<p role="status">@status</p>}
+@if(link!=null){<MudLink Href="@link">Перейти к сохранённому документу</MudLink>}
+@code {
+    private bool Budget=>Nav.ToAbsoluteUri(Nav.Uri).AbsolutePath.EndsWith("/BudgetPosition.aspx",StringComparison.OrdinalIgnoreCase);
+    private string Caption=>Budget?"Распределение по бюджету":"Детали НДС";
+    private string? problem,status,link;
+
+    /// <inheritdoc/>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if(!firstRender)return;
+        try
+        {
+            var args=QueryHelpers.ParseQuery(Nav.ToAbsoluteUri(Nav.Uri).Query);
+            var id=Bank.BankKeys.Read(args,"docid")??throw new FormatException();
+            var row=Bank.BankKeys.Read(args,"id");
+            var type=await Bases.SourceType(id,default);
+            if(type is not (2066 or 2259 or 2339) || Budget && type==2339)throw new FormatException();
+            link=$"f{type}.aspx?Id={id}";
+            if(await JS.InvokeAsync<bool>("paymentPosition.request",id,Budget?"budget":"vat",row))
+                status="Редактор строки открыт в исходном окне платежа.";
+            else problem="Нет активного владельца позиции. Откройте платёж и выберите строку в нём.";
+        }
+        catch(Exception){problem="Откройте позицию из доступного платежа. Коды строки и документа не заменяют контекст редактора.";}
+        StateHasChanged();
+    }
+}
