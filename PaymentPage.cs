@@ -46,12 +46,34 @@ internal sealed class PaymentPage<T>(DocumentSession<T> session,IDocumentActor a
             if(!events.Lifetime.IsCancellationRequested && !Session.Revoked)await events.Changed();
         }
     }
+    /// <inheritdoc/>
     protected override string Field(string path)=>path switch
     {
         "1" or "458" or "774"=>"Payer",
         "2" or "459" or "775"=>"Recipient",
         "3" or "460" or "776"=>"PayerAccount",
         "4" or "461" or "782"=>"RecipientAccount",
+        "5" or "491" or "787"=>"Currency",
+        "8" or "1451" or "1455"=>"PayerName",
+        "9" or "1452" or "1456"=>"RecipientName",
+        "10" or "1792" or "1794"=>"PayerInn",
+        "11"=>"PayerBic",
+        "12" or "1453" or "1457"=>"PayerNumber",
+        "13"=>"PayerClearing",
+        "14"=>"PayerBankName",
+        "15" or "1793" or "1795"=>"RecipientInn",
+        "16"=>"RecipientBic",
+        "17" or "1454" or "1458"=>"RecipientNumber",
+        "18"=>"RecipientClearing",
+        "19"=>"RecipientBankName",
+        "24"=>"PayerKpp",
+        "25"=>"RecipientKpp",
+        "26"=>"PayerBranch",
+        "27"=>"RecipientBranch",
+        "755"=>"Kbk",
+        "757"=>"Period",
+        "909"=>"Credit",
+        "1480"=>"LossBearer",
         "23" or "462" or "777"=>"Amount",
         "22" or "493" or "778"=>"Purpose",
         "7" or "908"=>"Received",
