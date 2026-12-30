@@ -96,7 +96,13 @@ internal sealed class Reader<T>(DocumentDefinition<T> definition,DocumentSources
 
     internal async Task<object> Print(DocumentEntry entry,CancellationToken ct)
     {
-        var page=await Open(entry,null,null,ct);
+        DocumentPage<T> page;
+        try { page=await Open(entry,null,null,ct); }
+        catch(DocumentRuleException error) when(error.Revokes(entry.Id))
+        {
+            // Не раскрываем, существует ли карточка другого типа или недоступного владельца.
+            throw new FormatException("Электронная форма недоступна.");
+        }
         var model=page.Session.Input;
         if(entry.Id<=0 || !page.Session.Source.HasForm)throw new FormatException("Электронная форма недоступна.");
         var labels=await bases.Captions(model.Links,ct);
