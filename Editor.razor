@@ -22,6 +22,12 @@ else if (ready)
                 <Fields T="T" Page="page"/>
             </CascadingValue>
         </Body>
+        <Related Context="page">
+            @if(page.Session.Source.HasForm)
+            {
+                <RelatedPayment T="T" Page="page" @key="page"/>
+            }
+        </Related>
     </ClayDocumentEditor>
     </CascadingValue>
     </div>
@@ -49,6 +55,7 @@ else if (ready)
         options=new()
         {
             FormKey="docs.payments."+Form,Title=Caption,HeaderLabelPlacement=ClayLabelPlacement.Left,
+            HideSignaturePanel=QueryHelpers.ParseQuery(Nav.ToAbsoluteUri(Nav.Uri).Query).ContainsKey("fromBase"),
             ShowDelete=Configuration.GetValue<bool>("Payments:VerifiedArchive"),NotifyOwnerAsync=NotifyOwner
         };
         try

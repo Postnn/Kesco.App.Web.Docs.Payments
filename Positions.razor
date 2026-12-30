@@ -312,7 +312,7 @@
             if(row!=null)S.SetRaw(Rows.CellKey(row.LocalId,"Amount"),null);
             await Apply(changed,through,row);
         }
-        catch(Exception ex) when(!Events.Lifetime.IsCancellationRequested){ Events.Error("Не удалось принять строку.",ex); }
+        catch(Exception ex){if(!Events.Lifetime.IsCancellationRequested)Events.Error("Не удалось принять строку.",ex);}
         finally { Events.Modal?.Invoke(false); }
     }
 

@@ -25,7 +25,7 @@ public partial class JournalPage
     private int Pages=>Math.Max(1,((journal?.Lines.Length??0)+size-1)/size);
     private BankClient[] Available=>clients.Where(x=>org==null || x.Organization==org).ToArray();
     private BankClient[] Organizations=>clients.Where(x=>client==null || x.Id==client).DistinctBy(x=>x.Organization).ToArray();
-    private string? registration;
+    private readonly Queue<string> registrations=new();
     private long generation;
     private DotNetObjectReference<JournalPage>? reference;
 
@@ -248,24 +248,27 @@ public partial class JournalPage
     private Task Help()=>Windows.OpenAsync(Nav.ToAbsoluteUri("BC/Hlp/help.htm").ToString(),"payment.help",life.Token);
     private async Task<string> Register(CancellationToken ct)
     {
-        if(registration!=null)await JS.InvokeVoidAsync("clayFormWindow.unregisterRefresh",ct,registration);
-        var current=generation;
-        registration=Guid.NewGuid().ToString("N");
-        await JS.InvokeVoidAsync("clayFormWindow.registerRefresh",ct,registration,reference,current);
-        return registration;
+        // Второй редактор не лишает первый возможности подтвердить свою запись в том же списке.
+        var id=Guid.NewGuid().ToString("N");
+        if(registrations.Count>=32)await JS.InvokeVoidAsync("clayFormWindow.unregisterRefresh",ct,registrations.Dequeue());
+        registrations.Enqueue(id);
+        await JS.InvokeVoidAsync("clayFormWindow.registerRefresh",ct,id,reference,generation);
+        return id;
     }
 
     private Task Upload()=>Run(async ct=>
     {
         if(client==null || org==null || package!=null)return;
+        var registration=await Register(ct);
         if(!await Windows.OpenAsync(Nav.ToAbsoluteUri($"BC/Import/browse.aspx?bcid={client}&orgid={org}").ToString(),
-            (await Register(ct))+".import",ct,registration))problem="Разрешите открытие окна.";
+            registration+".import",ct,registration))problem="Разрешите открытие окна.";
     });
     private Task OpenDoc(int kind,int? id,int? record)=>Run(async ct=>
     {
         if(journal==null || kind is not (2066 or 2259 or 2339))return;
         var path=$"f{kind}.aspx?"+(id==null?$"bcid={record}":$"Id={id}");
-        if(!await Windows.OpenAsync(Nav.ToAbsoluteUri(path).ToString(),await Register(ct),ct,registration))
+        var registration=await Register(ct);
+        if(!await Windows.OpenAsync(Nav.ToAbsoluteUri(path).ToString(),registration,ct,registration))
             problem="Разрешите открытие окна.";
     });
 
@@ -286,7 +289,11 @@ public partial class JournalPage
     public async ValueTask DisposeAsync()
     {
         life.Cancel();
-        try {if(registration!=null)await JS.InvokeVoidAsync("clayFormWindow.unregisterRefresh",registration);}
+        try
+        {
+            while(registrations.TryDequeue(out var registration))
+                await JS.InvokeVoidAsync("clayFormWindow.unregisterRefresh",registration);
+        }
         catch(JSDisconnectedException){}
         finally {reference?.Dispose();life.Dispose();}
     }

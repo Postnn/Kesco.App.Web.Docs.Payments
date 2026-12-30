@@ -9,7 +9,7 @@ using Microsoft.AspNetCore.WebUtilities;
 namespace Kesco.App.Web.Docs.Payments;
 
 internal sealed class Reader<T>(DocumentDefinition<T> definition,DocumentSources sources,IDocumentActor actor,
-    ISzDirectory directory,PaymentImport import,IDocumentMessages messages,IBankJournal bank,PaymentBases bases,IConfiguration config,BankDraft draft) where T:Payment
+    ISzDirectory directory,PaymentImport import,IDocumentMessages messages,IBankJournal bank,PaymentBases bases,IConfiguration config,BankDraft draft,PaymentDates dates) where T:Payment
 {
     internal async Task<DocumentPage<T>> Open(DocumentEntry entry,PaymentEntry? input,Uri? address,CancellationToken ct,PaymentOrigin? evidence=null)
     {
@@ -20,9 +20,13 @@ internal sealed class Reader<T>(DocumentDefinition<T> definition,DocumentSources
         source.Require(definition.Map.Type,entry.Id,user.Id);
         var args=QueryHelpers.ParseQuery(address?.Query??"");
         var view=args.TryGetValue("readonly",out var flag) && flag.ToString().ToLowerInvariant() is "1" or "yes";
+        var proposed=source.Content.Header;
         if(!source.HasForm && source.Editable && !entry.Print && !view)
         {
-            var date=source.Content.Header.Date;
+            var header=source.Content.Header;
+            if(source.Id==0 && !source.Type.AutoDate)
+                header=header with {Date=dates.Read(user.Id,false,header.Date)};
+            var date=source.Id==0?dates.Read(user.Id,true,header.Date):header.Date;
             Payment initial=source.Content.Body switch
             {
                 PaymentOrder order=>order with {Paid=date,Received=date,Currency=183,Rate=1},
@@ -30,6 +34,7 @@ internal sealed class Reader<T>(DocumentDefinition<T> definition,DocumentSources
                 MemorialOrder memorial=>memorial with {Rate=1},
                 _=>throw new FormatException()
             };
+            proposed=header;
             source=source with {Content=source.Content with {Body=(T)initial}};
         }
         var session=new DocumentSession<T>(definition,store,source,entry.Id,user.Id,entry.Print)
@@ -37,7 +42,7 @@ internal sealed class Reader<T>(DocumentDefinition<T> definition,DocumentSources
             ConfirmWriteAsync=(from,data,dialog,token)=>origin.ConfirmAsync(bank,from,data,dialog,token),
             ViewOnly=view,SuppressSignatures=args.ContainsKey("fromBase") || args.TryGetValue("noSign",out var ns) && ns!="0"
         };
-        var page=new PaymentPage<T>(session,actor,store){Origin=origin};
+        var page=new PaymentPage<T>(session,actor,store,dates){Origin=origin};
         if(source.HasForm && !entry.Print)
         {
             try
@@ -49,7 +54,7 @@ internal sealed class Reader<T>(DocumentDefinition<T> definition,DocumentSources
             catch(Exception) when(!ct.IsCancellationRequested){page.ExchangeStatus="Не удалось проверить обмен с БК.";}
         }
         if(input==null || entry.Print || !session.Editable)return page;
-        var data=session.Input;
+        var data=session.Input with {Header=proposed};
         if(input.Parent is int parent)
         {
             if(entry.Id!=0)throw new FormatException("Копирование доступно для новой карточки.");

@@ -9,7 +9,7 @@
     var current=source;
 }
 <div class="pay-lookup" data-clay-field="@Path" title="@Hint" @oninput="Track">
-    <ClayFieldChange WatchLookupRaw="@(Document!=null)" Changed="@(Document!=null && initial!=Value)">
+    <ClayFieldChange WatchLookupRaw="@(Document!=null)" Changed="@(Document!=null && (ModelChanged??(initial!=Value)))">
     <ClaySelect TItem="Choice" TValue="int?" @key="current" @ref="control" Options="options" Value="candidate"
         ValueSelector="@(x=>(int?)x.Id)" TextSelector="Display" DataSource="current"
         AdvancedSearch="@(options.AlwaysShowAdvancedSearch?Advanced:null)" ViewItem="@(card?View:null)"
@@ -35,6 +35,8 @@
     [Parameter] public Func<Choice,string?>? Project {get;set;}
     /// <summary>Подсказка при отсутствии выбора.</summary>
     [Parameter] public string? Hint {get;set;}
+    /// <summary>У вычисляемого банка показ изменения определяется исходным счётом, а не концом чтения справочника.</summary>
+    [Parameter] public bool? ModelChanged {get;set;}
     /// <summary>Текущий ключ.</summary>
     [Parameter] public int? Value {get;set;}
     /// <summary>Заблокированное поле.</summary>

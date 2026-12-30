@@ -59,7 +59,8 @@ window.paymentPosition = (() => {
         open(url, owner, section, row, receiver) {
             const target = new URL(url, document.baseURI)
             if (target.origin !== location.origin) return false
-            const child = window.open(target.href, '_blank', 'popup,width=600,height=320')
+            const child = window.clayFormWindow.openHandle(target.href,'payments.position.'+section,
+                {width:600,height:320,left:50,top:50,resizable:true},'_blank',null)
             if (!child) return false
             attempts.set(child,{owner, section, row, receiver})
             return true
@@ -78,4 +79,15 @@ window.paymentPosition = (() => {
             return state.receiver.invokeMethodAsync('OpenPositionAsync',owner,section,row)
         }
     }
+})()
+
+// При мгновенном Escape браузер уже должен адресовать клавишу верхнему редактору строки.
+;(() => {
+    const seen=new WeakSet()
+    new MutationObserver(()=>{
+        const dialog=document.querySelector('.mud-dialog:not([data-mud-extended]):has(.pay-lookup)')
+        if(!dialog || seen.has(dialog))return
+        seen.add(dialog)
+        if(!dialog.contains(document.activeElement))dialog.focus({preventScroll:true})
+    }).observe(document.body,{childList:true,subtree:true})
 })()

@@ -67,8 +67,11 @@ di.AddScoped<ISzDirectory,SzDirectory>();
 var taxes=new TaxSettings(config);
 di.AddSingleton(taxes);
 di.AddScoped(s=>new MemoReader(s.GetRequiredService<DocumentSources>(),s.GetRequiredService<ISzDirectory>(),taxes.Periods,taxes.Single));
+di.AddMemoryCache();
+di.AddSingleton<PaymentDates>();
 di.AddScoped<PaymentImport>();
 di.AddScoped<PaymentBases>();
+di.AddScoped<PaymentRelations>();
 di.AddScoped(s=>new BankDraft(s.GetRequiredService<IBankJournal>(),s.GetRequiredService<ISzDirectory>(),
     s.GetRequiredService<DocumentSources>(),config.GetSection("Payments:FakeAccounts").Get<string[]>()
         ??config["FakeAccount"]?.Split(';',StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries)));
@@ -96,7 +99,9 @@ void Register<T>(int code) where T:Payment
 }
 
 var app=builder.Build();
+PaymentPath.Use(app,config["Payments:PathBase"]);
 app.UseClayStaticFiles();
+app.UseRouting();
 app.UseAuthentication();
 app.UseAuthorization();
 app.UseAntiforgery();

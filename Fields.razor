@@ -2,6 +2,7 @@
 @inject ISzDirectory Directory
 @inject DocumentDefinition<T> Definition
 @inject PaymentImport Import
+@inject PaymentDates Dates
 @inject IBankJournal JournalService
 @inject PaymentBases Bases
 @inject IConfiguration Configuration
@@ -26,10 +27,10 @@
         @if(m is DatedPayment dated)
         {
             <div class="dates">
-                <ClayDatePicker Options='new(){Label="Поступило",LabelPlacement=ClayLabelPlacement.Left,Required=true,ReadOnly=Locked,DraftKey="Received"}'
-                    Value="dated.Received?.ToDateTime(default)" ValueChanged="@(x=>Set(dated with {Received=Date(x)}))"/>
-                <ClayDatePicker Options='new(){Label="Списано",LabelPlacement=ClayLabelPlacement.Left,Required=true,ReadOnly=Locked,DraftKey="Paid"}'
-                    Value="dated.Paid?.ToDateTime(default)" ValueChanged="@(x=>Paid(dated,Date(x)))"/>
+                <div data-clay-field="Received"><ClayDatePicker Options='new(){Label="Поступило",LabelPlacement=ClayLabelPlacement.Left,Required=true,ReadOnly=Locked,DraftKey="Received"}'
+                    Value="dated.Received?.ToDateTime(default)" ValueChanged="@(x=>Set(((DatedPayment)(Payment)Model) with {Received=Date(x)}))"/></div>
+                <div data-clay-field="Paid"><ClayDatePicker Options='new(){Label="Списано",LabelPlacement=ClayLabelPlacement.Left,Required=true,ReadOnly=Locked,DraftKey="Paid"}'
+                    Value="dated.Paid?.ToDateTime(default)" ValueChanged="@(x=>Paid(dated,Date(x)))"/></div>
                 @if(pp!=null){<span class="code">0401060</span>}
             </div>
         }
@@ -80,11 +81,14 @@
                 <Lookup Label="Валюта" FieldKey="Currency" Filter='new("currency",Day)' Locked="Locked" Revision="S.Revision" Value="m.Currency" Pick="Currency"/>
                 @if(m is SwiftTransfer swift)
                 {
-                    <ClayNumber Options='Num("Поступило","Credit")' Value="swift.Credit" ValueChanged="@(x=>Set(PaymentRules.Credit(swift,x)))"/>
+                    <div data-clay-field="Credit">
+                        <ClayNumber Options='Num("Поступило","Credit")' Value="swift.Credit"
+                            ValueChanged="@(x=>Set(PaymentRules.Credit((SwiftTransfer)(Payment)Model,x)))"/>
+                    </div>
                     @if(swift.Credit!=null && swift.Amount!=null && swift.Credit!=swift.Amount)
                     {
                         <div data-clay-field="LossBearer">
-                            <MudRadioGroup T="int?" Value="swift.LossBearer" ValueChanged="@(x=>Set(swift with {LossBearer=x}))" Disabled="Locked">
+                            <MudRadioGroup T="int?" Value="swift.LossBearer" ValueChanged="@(x=>Set(((SwiftTransfer)(Payment)Model) with {LossBearer=x}))" Disabled="Locked">
                                 Плательщик потерь
                                 <MudRadio T="int?" Value="1">Плательщик</MudRadio>
                                 <MudRadio T="int?" Value="2">Получатель</MudRadio>
@@ -155,7 +159,7 @@
                 @if(S.Editable)
                 {
                     <Lookup Label="@field.Label" FieldKey="@($"base-{field.Id}")" Required="false" Revision="S.Revision"
-                        Locked="Locked" Filter='new("basis",Day,field.Id,Other:Definition.Map.Type)' Pick="@(x=>Add(rule,x))"/>
+                        Locked="Locked" Filter="BasisFilter(field.Id)" Pick="@(x=>Add(rule,x))"/>
                 }
                 else{<span>@field.Label</span>}
                 @foreach(var link in S.Input.Links.Items.Where(x=>x.FieldId==rule.FieldId))
@@ -240,7 +244,8 @@
             if(m is PaymentOrder && !S.Source.HasForm && first!=null && m.Payer!=null)
             {
                 var clients=await JournalService.Clients(Events.Lifetime);
-                if(ticket!=reads || Events.Lifetime.IsCancellationRequested || m!=Model)return;
+                if(ticket!=reads || Events.Lifetime.IsCancellationRequested ||
+                   state!=(Day,Model.Currency,Model.Payer,Model.Recipient,Model.PayerAccount,Model.RecipientAccount))return;
                 hasBank=clients.Count(x=>x.Organization==m.Payer && x.Bank==first.Bank)==1;
                 if(hasBank && S.Source.Type is {NumberMode:NumberMode.Optional,CanGenerate:true} &&
                     S.Input.Header is {Choice:NumberChoice.Without,Number.Length:0} && !Locked)
@@ -250,15 +255,26 @@
                 }
             }
         }
-        catch(Exception) when(!Events.Lifetime.IsCancellationRequested)
+        catch(Exception ex)
         {
-            if(ticket==reads)problem="Не удалось проверить счета. Сохранены реквизиты платежа.";
+            // После закрытия сеанса запоздалое чтение уже не имеет получателя.
+            if(ticket==reads && !Events.Lifetime.IsCancellationRequested)
+                Events.Error("Не удалось проверить счета. Сохранены реквизиты платежа.",ex);
         }
+    }
+
+    private bool BankChanged(bool payer)
+    {
+        var before=S.Source.Content.Body;
+        if(payer)return before.PayerAccount!=Model.PayerAccount ||
+            (before as DatedPayment)?.PayerBank!=(Model as DatedPayment)?.PayerBank;
+        return before.RecipientAccount!=Model.RecipientAccount ||
+            (before as PaymentOrder)?.RecipientBankName!=(Model as PaymentOrder)?.RecipientBankName;
     }
 
     private RenderFragment BankPicker(bool payer)=>@<div>
         <Lookup Label="@(payer?"Банк плательщика":"Банк получателя")" FieldKey="@(payer?"PayerBank":"RecipientBank")"
-            Revision="S.Revision" Filter="Banks(payer)" Required="false" Locked="Locked" Value="BankId(payer)"
+            ModelChanged="@BankChanged(payer)" Revision="S.Revision" Filter="Banks(payer)" Required="false" Locked="Locked" Value="BankId(payer)"
             Hint="Название, БИК, к/с или SWIFT" Pick="@(x=>ChooseBank(payer,x))"/>
         @if(Model is not PaymentOrder && (payer?payerStore:recipientStore) is {} store)
         {
@@ -266,14 +282,41 @@
         }
     </div>;
 
-    private async Task ChangeParty(bool payer,Choice? person)
+    private async Task Represent(bool payer,bool enabled)
+    {
+        if(Locked || Model is MemorialOrder)return;
+        var owner=S;
+        var before=S.Revision;
+        int? person=payer?Model.Payer:Model.Recipient;
+        int? other=payer?Model.PayerFor:Model.RecipientFor;
+        if(enabled)
+        {
+            if(person==null || other!=null && other!=person || await Events.InputRevisionAsync() is not long through ||
+                S!=owner || S.Revision!=before || Locked)return;
+            var cleared=PaymentParties.Person(Model,payer,null);
+            if(payer)payerBank=null;else recipientBank=null;
+            S.Change(S.Input with {Body=(T)(payer?cleared with {PayerFor=person}:cleared with {RecipientFor=person})});
+            await Events.ReconcileAsync(through,Paths(payer));
+        }
+        else if(other!=null && other!=person)
+        {
+            try
+            {
+                var choice=(await Directory.Find(new("payment-party",Day),"",other,Events.Lifetime)).Single();
+                if(S==owner && S.Revision==before && !Locked)await ChangeParty(payer,choice,true);
+            }
+            catch(Exception ex){if(S==owner && S.Revision==before)Events.Error("Не удалось восстановить исходное лицо.",ex);}
+        }
+    }
+
+    private async Task ChangeParty(bool payer,Choice? person,bool restore=false)
     {
         var owner=S;
         var rev=owner.Revision;
         if(Locked || await Events.InputRevisionAsync() is not long through || S!=owner || rev!=S.Revision || Locked)return;
         var value=PaymentParties.Person(Model,payer,person);
         var represented=payer?Model.PayerFor:Model.RecipientFor;
-        if(Model is not MemorialOrder && represented!=null && represented!=(payer?Model.Payer:Model.Recipient))
+        if(!restore && Model is not MemorialOrder && represented!=null && represented!=(payer?Model.Payer:Model.Recipient))
             value=payer?value with {PayerFor=represented}:value with {RecipientFor=represented};
         if(person!=null)
         {
@@ -361,9 +404,14 @@
             var id=payer?Model.Payer:Model.Recipient;
             var other=payer?Model.PayerFor:Model.RecipientFor;
         }
-        <Lookup Label="@(payer?"За плательщика":"За получателя")" Required="false" FieldKey="@(payer?"PayerFor":"RecipientFor")"
-            Filter='new("payment-party",Day)' Revision="S.Revision" Locked="@(Locked || id==null)" Value="@(id==other?null:other)"
-            Pick="@(x=>Set(payer?Model with {PayerFor=x?.Id??id}:Model with {RecipientFor=x?.Id??id}))"/>
+        <MudCheckBox T="bool" Label="@(payer?"Оплата за другое лицо":"Получение за другое лицо")"
+            Value="@(other!=null && other!=id)" Disabled="@(Locked || id==null && other==null)"
+            ValueChanged="@(x=>Represent(payer,x))"/>
+        @if(other!=null && other!=id)
+        {
+            <Lookup Label="@(payer?"За плательщика":"За получателя")" Required="false" FieldKey="@(payer?"PayerFor":"RecipientFor")"
+                Filter='new("payment-party",Day)' Revision="S.Revision" Locked="true" Value="other"/>
+        }
     </div>;
     private RenderFragment Account(bool payer)=>@<div class="account">
         @{
@@ -408,10 +456,33 @@
         var data=S.Input with {Body=(T)(Payment)updated};
         try
         {
-            if(day!=null && data.Links.DeclaredBases.Any())data=await Bases.Recalculate(data,Events.Lifetime);
+            var replaced=new List<string>();
+            if(x.Received==x.Paid)replaced.Add("Received");
+            if(day!=null && day!=Day)
+            {
+                var oldDate=Day;
+                foreach(var payer in new[]{true,false})
+                {
+                    var person=payer?x.Payer:x.Recipient;
+                    if(person==null)continue;
+                    var before=(await Directory.Find(new("payment-party",oldDate),"",person,Events.Lifetime)).SingleOrDefault();
+                    var after=(await Directory.Find(new("payment-party",day.Value),"",person,Events.Lifetime)).SingleOrDefault();
+                    if(owner!=S || S.Revision!=revision || Locked)return;
+                    if(before==null || after==null){problem="Сверьте реквизиты лица на новую дату.";continue;}
+                    var next=(T)PaymentParties.Refresh(data.Body,payer,before,after);
+                    var prefix=payer?"Payer":"Recipient";
+                    if(next.PayerName!=data.Body.PayerName || next.RecipientName!=data.Body.RecipientName)replaced.Add(prefix+"Name");
+                    if(next.PayerInn!=data.Body.PayerInn || next.RecipientInn!=data.Body.RecipientInn)replaced.Add(prefix+"Inn");
+                    if(next is PaymentOrder o && data.Body is PaymentOrder old && (o.PayerKpp!=old.PayerKpp || o.RecipientKpp!=old.RecipientKpp))
+                        replaced.Add(prefix+"Kpp");
+                    data=data with {Body=next};
+                }
+                if(data.Links.DeclaredBases.Any())data=await Bases.Recalculate(data,Events.Lifetime);
+            }
             if(S!=owner || S.Revision!=revision || Locked)return;
             S.Change(data);
-            await Events.ReconcileAsync(through,x.Received==x.Paid?["Received"]:[]);
+            if(day!=null)Dates.Remember(owner.Source.Actor,true,day.Value);
+            await Events.ReconcileAsync(through,[..replaced]);
         }
         catch(Exception ex){if(S==owner && S.Revision==revision)Events.Error("Не удалось пересчитать дату оплаты.",ex);}
     }
@@ -467,6 +538,12 @@
         }
         await Events.Changed();
     }
+    private SzFilter BasisFilter(int field)=>new SzFilter("basis",S.Input.Header.Date,field,Other:Definition.Map.Type)
+    {
+        PaymentScope=(Model.PayerFor??Model.Payer,Model.RecipientFor??Model.Recipient,
+            S.Input.Links.DeclaredBases.FirstOrDefault(x=>x.FieldId is 451 or 463 or 783)?.BasisId)
+    };
+
     private async Task Add(BasisRule rule,Choice? choice)
     {
         if(choice==null || Locked)return;

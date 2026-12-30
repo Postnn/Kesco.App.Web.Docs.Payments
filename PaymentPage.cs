@@ -13,9 +13,17 @@ internal interface IPaymentInput
     string? PendingText(string key);
 }
 
-internal sealed class PaymentPage<T>(DocumentSession<T> session,IDocumentActor actor,IDocumentStore<T> store)
+internal sealed class PaymentPage<T>(DocumentSession<T> session,IDocumentActor actor,IDocumentStore<T> store,PaymentDates dates)
     : DocumentPage<T>(session,actor,store),IPaymentInput where T:Payment
 {
+    /// <inheritdoc/>
+    public override async Task HeaderAsync(ClayDocumentHeader header,CancellationToken ct)
+    {
+        var before=Session.Input.Header.Date;
+        await base.HeaderAsync(header,ct);
+        if(before!=header.Date)dates.Remember(Session.Source.Actor,false,header.Date);
+    }
+
     internal string? Hint {get;set;}
     internal int? PreviousAgreement {get;set;}
     internal string? ExchangeStatus {get;set;}

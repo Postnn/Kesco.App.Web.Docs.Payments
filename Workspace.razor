@@ -25,11 +25,14 @@
     /// <inheritdoc/>
     protected override void OnInitialized()=>Connection.Bind(ClientAddress);
     private long generation;
+    private (bool Embedded,string Sign,string Read) mode;
     private Task Navigating(Microsoft.AspNetCore.Components.Routing.NavigationContext context)
     {
         // При повторном импорте одного маршрута создаётся новый владелец, при принятии ID — прежний.
         var query=Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(Nav.ToAbsoluteUri(context.Path).Query);
-        if(new[]{"DocId","fieldId","parentID","currentperson","sourceDocID","bcid","part"}.Any(query.ContainsKey))generation++;
+        var next=(query.ContainsKey("fromBase"),query.GetValueOrDefault("noSign").ToString(),query.GetValueOrDefault("readonly").ToString());
+        if(mode!=next || new[]{"DocId","fieldId","parentID","currentperson","sourceDocID","bcid","part"}.Any(query.ContainsKey))generation++;
+        mode=next;
         return Task.CompletedTask;
     }
     private string HelpPath

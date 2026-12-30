@@ -1,0 +1,102 @@
+@typeparam T where T:Payment
+@inject PaymentRelations Relations
+@inject ISzDirectory Directory
+@inject IDocumentStore<T> Store
+@inject Clayzor.Lib.Web.Controls.Services.ClayFormWindowService Windows
+
+@if(problem!=null){<ClayAlert Severity="Severity.Warning" Message="@problem"/>}
+@if(groups.Count!=0)
+{
+    <section class="my-2">
+        <ClayToolbarButton Options='new(){Text="Обновить связанные документы"}' OnClick="Load" Disabled="busy"/>
+        @foreach(var (route,rows) in groups)
+        {
+            <details @key="route.Field">
+                <summary>@route.Title · @rows.Length</summary>
+                @foreach(var row in rows)
+                {
+                    <p>
+                        <MudLink Disabled="busy" OnClick="@(()=>Open(route,row.Id,true))">№ @(string.IsNullOrEmpty(row.Title)?"б/н":row.Title) от @row.Stamp?.ToString("dd.MM.yyyy")</MudLink>
+                        · @row.Amount?.ToString("N2") @row.Name · @(row.Manager==2?"Завершён":row.Manager==1?"Подписан":"Не подписан")
+                    </p>
+                }
+                @if(Available(route,rows))
+                {
+                    <ClayToolbarButton Options='new(){Text=$"Создать · {route.Title}"}' OnClick="@(()=>Open(route,null,false))"/>
+                    @if(route.Mode is 12 or 22)
+                    {
+                        <Lookup Label="Связать существующий документ" Required="false" Filter="Filter(route)" Revision="S.Revision"
+                            Pick="@(x=>x==null?Task.CompletedTask:Open(route,x.Id,false))"/>
+                    }
+                }
+            </details>
+        }
+    </section>
+}
+
+@code {
+    /// <summary>Одна сохранённая карточка платежа.</summary>
+    [Parameter,EditorRequired] public DocumentPage<T> Page {get;set;}=null!;
+    [CascadingParameter] private ClayDocumentEvents Events {get;set;}=null!;
+    private DocumentSession<T> S=>Page.Session;
+    private readonly Dictionary<PaymentRoute,Choice[]> groups=[];
+    private string? problem;
+    private bool busy;
+    private bool Available(PaymentRoute route,Choice[] rows)=>!busy && !route.Blocked && !S.Blocked && !S.Modified &&
+        !S.Busy && !S.ViewOnly && (route.Mode is 12 or 22 || rows.Length==0);
+    private SzFilter Filter(PaymentRoute route)=>new("candidates",S.Source.Content.Header.Date,S.Source.Id,
+        Other:S.Source.Type.Code,Kind:route.Kind);
+
+    /// <inheritdoc/>
+    protected override Task OnInitializedAsync()=>Load();
+
+    private async Task Load()
+    {
+        if(busy)return;
+        busy=true;
+        groups.Clear();
+        problem=null;
+        try
+        {
+            var owner=S.Source;
+            var ct=Events.Lifetime;
+            foreach(var route in await Relations.Routes(owner.Type.Code,owner.Id,ct))
+                groups.Add(route,await Relations.Children(owner.Type.Code,owner.Id,route,ct));
+        }
+        catch(Exception){groups.Clear();problem="Не удалось проверить связанные документы.";}
+        finally{busy=false;}
+    }
+
+    private async Task Open(PaymentRoute route,int? id,bool existingLink)
+    {
+        if(busy || !groups.TryGetValue(route,out var prior) || !existingLink && !Available(route,prior))return;
+        var source=S.Source;
+        var revision=S.Revision;
+        var ct=Events.Lifetime;
+        busy=true;
+        try
+        {
+            if(!await PaymentAccess.CurrentAsync(Page,Events) || !source.SameVersion(await Store.ReadAsync(source.Id,ct)) ||
+               !(await Relations.Routes(source.Type.Code,source.Id,ct)).Contains(route))throw new DocumentConflictException();
+            var rows=await Relations.Children(source.Type.Code,source.Id,route,ct);
+            if(existingLink ? !rows.Any(x=>x.Id==id) :
+                route.Blocked || route.Mode is 11 or 21 && (rows.Length!=0 || id!=null) ||
+                id!=null && (await Directory.Find(Filter(route),"",id,ct)).Length!=1)throw new DocumentConflictException();
+            if(!Uri.TryCreate(route.Address,UriKind.Absolute,out var address) || address.Scheme is not ("http" or "https")
+               || address.UserInfo!="" || address.Fragment!="" || QueryHelpers.ParseQuery(address.Query).Keys.Any(x=>
+                   new[]{"Id","docid","fieldId","sourceDocID"}.Contains(x,StringComparer.OrdinalIgnoreCase)))
+                throw new FormatException();
+            var url=address.AbsoluteUri;
+            if(!existingLink)
+            {
+                url=QueryHelpers.AddQueryString(url,"docid",source.Id.ToString());
+                url=QueryHelpers.AddQueryString(url,"fieldId",route.Field.ToString());
+            }
+            if(id!=null)url=QueryHelpers.AddQueryString(url,"Id",id.Value.ToString());
+            if(ct.IsCancellationRequested || source!=S.Source || revision!=S.Revision || S.Blocked || S.Busy)return;
+            if(!await Windows.OpenAsync(url,$"payment.next.{source.Id}.{route.Kind}.{id}",ct))problem="Разрешите открытие окна.";
+        }
+        catch(Exception){problem="Условия вызова изменились. Обновите связанные документы.";}
+        finally{busy=false;}
+    }
+}
