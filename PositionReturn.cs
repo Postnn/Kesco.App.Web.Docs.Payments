@@ -11,6 +11,7 @@ internal sealed class PositionReturn(Uri owner)
 {
     internal bool Sending { get; set; }
     internal bool Sent { get; private set; }
+    internal bool Rejected { get; private set; }
     private (string Section,int Id,long Version)? pending;
     private string? pendingLabel;
     internal bool Allows(string section,int id,long version)=>pending==null || pending==(section,id,version);
@@ -32,6 +33,7 @@ internal sealed class PositionReturn(Uri owner)
     {
         if(id<=0 || Sent || !Sending || nav.Uri!=address || owner.AbsoluteUri!=address ||
             !Allows(section,id,version) || ct.IsCancellationRequested)return false;
+        Rejected=false;
         var uri=new Uri(address);
         var query=QueryHelpers.ParseQuery(uri.Query);
         string Read(string key)=>query.GetValueOrDefault(key).ToString();
@@ -57,7 +59,14 @@ internal sealed class PositionReturn(Uri owner)
                 label=pendingLabel;
             }
             object result=items ? new[]{new{value=id,label}} : multiple ? new[]{id} : id;
-            Sent=await js.InvokeAsync<bool>("claySelectAdvancedSearch.returnValue",ct,request,result);
+            var decision=await js.InvokeAsync<string>("claySelectAdvancedSearch.returnDecision",ct,request,result);
+            Sent=decision=="Accepted";
+            if(decision=="Rejected")
+            {
+                Rejected=true;
+                pending=null;
+                pendingLabel=null;
+            }
         }
         else if(mvc is "1" or "4")
         {

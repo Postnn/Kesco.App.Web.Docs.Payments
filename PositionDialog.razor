@@ -1,10 +1,20 @@
+@implements IDisposable
 <MudDialog DefaultFocus="DefaultFocus.FirstChild">
     <DialogContent>
         <ClayErrorBar/>
-        <Lookup @ref="picker" IsCurrent="IsCurrent" PendingChanged="@(x=>pending=x)" Filter="Filter" Label="@(Vat?"Ставка НДС":"Статья бюджета")" Value="item" Pick="Select"/>
-        <ClayNumber Options='new(){ Label="Сумма",Precision=2,Required=true }'
-            Value="amount" ValueChanged="@(x=>amount=x)"/>
-        @if(Vat && amount>0){ <p>В том числе НДС · @SzRules.Included(amount.Value,fraction)?.ToString("N2")</p> }
+        <Lookup @ref="picker" IsCurrent="IsCurrent" PendingChanged="Pending" Filter="Filter" Label="@(Vat?"Ставка НДС":"Статья бюджета")" Value="item" Pick="Select"/>
+        @if(loadProblem!=null){<ClayAlert Severity="Severity.Warning" Message="@loadProblem"/>}
+        <ClayTextBox Options='new(){ Label="Сумма",Required=true }'
+            Value="@amountText" ValueChanged="@(x=>{amountText=x;entered=true;})"/>
+        @if(entered && amount==null)
+        {
+            <MudText Color="Color.Error" role="alert">Укажите положительную сумму с точностью до сотых.</MudText>
+        }
+        else if(entered && item==null && !pending && loadProblem==null)
+        {
+            <MudText Color="Color.Error" role="alert">@(Vat?"Выберите ставку НДС.":"Выберите статью бюджета.")</MudText>
+        }
+        @if(Vat && amount is decimal gross && item>0){ <p>В том числе НДС · @SzRules.Included(gross,fraction)?.ToString("N2")</p> }
     </DialogContent>
     <DialogActions>
         <ClayDialogActions OnConfirm="Accept" ConfirmDisabled="@(!Valid)" OnCancel="Dialog.Cancel"/>
@@ -22,25 +32,54 @@
     [Parameter] public decimal? DefaultAmount {get;set;}
     [Inject] private ISzDirectory Directory {get;set;}=null!;
     private bool Vat=>Filter.Source=="vat";
-    private decimal? amount,fraction;
+    private decimal? fraction;
+    private string? amountText;
+    private bool entered;
+    private decimal? amount=>PositionAmount.Read(amountText);
     private int? item;
+    private readonly CancellationTokenSource life=new();
+    private string? loadProblem;
     /// <inheritdoc/>
     protected override async Task OnInitializedAsync()
     {
-        amount=Initial?.Amount??DefaultAmount;
+        amountText=(Initial?.Amount??DefaultAmount)?.ToString("0.00##");
         if(Initial==null)return;
         var start=revision;
-        var option=(await Directory.Find(Filter,"",Initial.Item,default)).SingleOrDefault();
-        if(start==revision)Select(option);
+        var ct=life.Token;
+        try
+        {
+            var option=(await Directory.Find(Filter,"",Initial.Item,ct)).SingleOrDefault();
+            if(ct.IsCancellationRequested || start!=revision)return;
+            if(option?.Id==Initial.Item)Select(option);
+            else loadProblem="Исходное значение недоступно. Повторите выбор.";
+        }
+        catch(OperationCanceledException) when(ct.IsCancellationRequested){}
+        catch(Exception)
+        {
+            if(!ct.IsCancellationRequested && start==revision)
+                loadProblem="Не удалось проверить исходную позицию. Повторите выбор.";
+        }
     }
     private long revision;
-    private void Select(Choice? x){revision++;item=x?.Id;fraction=x?.Fraction;}
+    private void Pending(bool value)
+    {
+        pending=value;
+        if(value)revision++;
+    }
+    private void Select(Choice? x){revision++;loadProblem=null;item=x?.Id;fraction=x?.Fraction;}
     private Lookup? picker;
     private bool pending;
-    private bool Valid=>!pending && picker?.Pending!=true && item is >0 && amount is >0 && decimal.Round(amount.Value,2)==amount;
+    private bool Valid=>!pending && picker?.Pending!=true && item is >0 && amount.HasValue;
     private void Accept()
     {
-        if(picker!=null && Valid && item is int id && amount is >0)
-            Dialog.Close(DialogResult.Ok(new Allocation(id,amount.Value,Vat?SzRules.Included(amount.Value,fraction)??0:null)));
+        if(picker!=null && Valid && item is int id && amount is decimal value)
+            Dialog.Close(DialogResult.Ok(new Allocation(id,value,Vat?SzRules.Included(value,fraction)??0:null)));
+    }
+
+    /// <inheritdoc/>
+    public void Dispose()
+    {
+        life.Cancel();
+        life.Dispose();
     }
 }

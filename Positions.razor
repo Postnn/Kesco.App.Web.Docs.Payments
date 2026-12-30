@@ -157,7 +157,8 @@
                 throw new DocumentRuleException("Не получено название позиции.");
             var label=$"{title} · {row.Data.Amount:N2}";
             if(!await selection.SendAsync(JS,Nav,Config,address,Section,row.Id.Value,row.Version,label,ct) && Current())
-                message="Не удалось вернуть выбранную позицию. Проверьте исходное окно.";
+                message=selection.Rejected?"Получатель отклонил позицию. Выберите другую строку.":
+                    "Не удалось вернуть выбранную позицию. Проверьте исходное окно.";
         }
         catch(OperationCanceledException) when(ct.IsCancellationRequested){}
         catch(Exception ex)
@@ -252,8 +253,7 @@
     {
         if(Locked)return;
         S.SetRaw(path,text??"");
-        if(!decimal.TryParse(text?.Replace(',','.'),NumberStyles.AllowDecimalPoint,CultureInfo.InvariantCulture,out var amount)
-           || amount<=0 || decimal.Round(amount,2)!=amount)
+        if(PositionAmount.Read(text) is not decimal amount)
         {
             await Events.Changed();
             return;
@@ -364,8 +364,7 @@
             var dialog=await Dialogs.ShowExAsync<PositionDialog>(Title,args,ClayDocumentQuestions.Options());
             using var cancel=Events.Lifetime.Register(()=>dialog.Close(DialogResult.Cancel()));
             var result=await dialog.Result;
-            if(!await PaymentAccess.CurrentAsync(Page,Events) || result is not {Canceled:false,Data:Allocation line} ||
-                !Current())return;
+            if(result is not {Canceled:false,Data:Allocation line} || !await CurrentSelection())return;
             var valid=(await Directory.Find(filter,"",line.Item,Events.Lifetime)).SingleOrDefault();
             if(Rows.Rows.Any(x=>x!=row && x.Data.Item==line.Item) || valid==null || valid.Id!=line.Item || line.Amount<=0 || decimal.Round(line.Amount,2)!=line.Amount ||
                 Vat && (SzRules.Included(line.Amount,valid.Fraction)??0)!=line.Tax ||
