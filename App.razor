@@ -1,0 +1,25 @@
+@using Clayzor.Lib.Web.Controls.Assets
+@inject IConfiguration Config
+@inject Clayzor.Lib.Web.Settings.ClayDraftSettings Drafts
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8"/>
+    <base href="@($"{Request.Request.PathBase}/")"/>
+    <meta name="viewport" content="width=device-width,initial-scale=1"/>
+    <link rel="stylesheet" href="Kesco.App.Web.Docs.Payments.styles.css"/>
+    <HeadOutlet @rendermode="new InteractiveServerRenderMode(prerender:false)"/>
+    <ClayAssetHead Assets="PageAssets"/>
+</head>
+<body>
+    <Workspace EnglishHelp="EnglishHelp" @rendermode="new InteractiveServerRenderMode(prerender:false)"/>
+    <ClayAssetScripts Assets="PageAssets" Drafts="Drafts.Enabled"/>
+</body>
+</html>
+@code {
+    [CascadingParameter] private HttpContext Request {get;set;}=null!;
+    private bool EnglishHelp=>Request.Request.GetTypedHeaders().AcceptLanguage?
+        .Where(x=>x.Quality is null or >0).OrderByDescending(x=>x.Quality??1)
+        .Select(x=>x.Value.ToString().Split('-')[0].ToLowerInvariant()).FirstOrDefault(x=>x is "ru" or "en")=="en";
+    private ClayAssetPath PageAssets => ClayAssetPath.Resolve(Config);
+}
