@@ -28,8 +28,9 @@ internal sealed class PaymentPage<T>(DocumentSession<T> session,IDocumentActor a
     internal int? PreviousAgreement {get;set;}
     internal string? ExchangeStatus {get;set;}
     internal PaymentOrigin Origin {get;init;}=new();
+    internal PositionReturn? PositionSelection {get;init;}
     private int selections;
-    protected override bool Working=>selections!=0;
+    protected override bool Working=>selections!=0 || PositionSelection?.Sending==true;
     string? IPaymentInput.PendingText(string key)=>Session.Raw.GetValueOrDefault(key);
     async Task IPaymentInput.DuringSelectionAsync(Func<Task> action,ClayDocumentEvents events)
     {

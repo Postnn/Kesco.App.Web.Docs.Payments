@@ -4,6 +4,9 @@
 @inject ISzDirectory Directory
 @using Microsoft.JSInterop
 @inject IJSRuntime JS
+@inject NavigationManager Nav
+@inject IConfiguration Config
+@inject IDocumentStore<T> Store
 @implements IDisposable
 @if(Vat || BudgetEnabled || !Rows.Rows.IsEmpty)
 {
@@ -47,7 +50,20 @@
                     @if(Vat){<ClayColumnDef ColumnId="3" SqlName="Tax" DisplayName="В том числе НДС"/>}
                 </ColumnDefs>
                 <Columns>
-                    <ClayColumn TEntity="DocumentRow<Allocation>" ColumnId="1" TextSelector="@(row=>Label(row.Data.Item))"/>
+                    <ClayColumn TEntity="DocumentRow<Allocation>" ColumnId="1">
+                        <CellTemplate Context="choice">
+                            @if(Selection!=null && choice.Item.Id is >0)
+                            {
+                                <span @onclick:stopPropagation @onkeydown:stopPropagation>
+                                    <ClayToolbarButton Options='new(){Text="Выбрать"}'
+                                        Disabled="@(!CanSelect || Selection.Sending || !names.ContainsKey(choice.Item.Data.Item) ||
+                                            !Selection.Allows(Section,choice.Item.Id.Value,choice.Item.Version))"
+                                        OnClick="@(()=>PickRow(choice.Item))"/>
+                                </span>
+                            }
+                            @Label(choice.Item.Data.Item)
+                        </CellTemplate>
+                    </ClayColumn>
                     <ClayColumn TEntity="DocumentRow<Allocation>" ColumnId="2">
                         <CellTemplate Context="cell">
                             @{
@@ -99,7 +115,10 @@
     private DocumentSession<T> S=>Page.Session;
     private bool Vat=>Section=="vat";
     private string Title=>Vat?"Детали НДС":"Позиции по бюджету";
-    private bool Locked=>!S.Editable || S.Busy || Events.Lifetime.IsCancellationRequested;
+    private PositionReturn? Selection=>(Page as PaymentPage<T>)?.PositionSelection;
+    private bool Locked=>!S.Editable || S.Busy || Selection?.Sending==true || Events.Lifetime.IsCancellationRequested;
+    private bool CanSelect=>Selection is {Sent:false} && !editing && !S.Blocked && !S.Modified &&
+        S.Raw.Count==0 && !S.Busy && !Events.Lifetime.IsCancellationRequested;
     private DocumentSection<Allocation> Rows=>S.Input.Sections.Get<Allocation>(Section);
     private string? message;
     private int? budgetRoot;
@@ -111,6 +130,50 @@
         new("budget",(S.Input.Body as DatedPayment)?.Paid??S.Input.Header.Date,BudgetEnabled?Contract?.BasisId:null){BudgetRoot=budgetRoot};
     private readonly Dictionary<int,string> names=[];
     private string Label(int id)=>names.GetValueOrDefault(id)??$"№ {id}";
+    private async Task PickRow(DocumentRow<Allocation> row)
+    {
+        if(Selection is not {Sending:false} selection || !CanSelect || row.Id is not >0 ||
+           row.Section!=Section || row.DocumentId!=S.Source.Id || !Rows.Rows.Contains(row) ||
+           !selection.Allows(Section,row.Id.Value,row.Version))return;
+        var address=Nav.Uri;
+        var owner=S;
+        var revision=S.Revision;
+        var ct=Events.Lifetime;
+        bool Current()=>!ct.IsCancellationRequested && CanSelect && S==owner && S.Revision==revision &&
+            Selection==selection && Nav.Uri==address && Rows.Rows.Contains(row);
+        selection.Sending=true;
+        message=null;
+        try
+        {
+            await Events.Changed();
+            var input=await Events.InputRevisionAsync();
+            if(input==null || !Current() || !await PaymentAccess.CurrentAsync(Page,Events) || !Current())return;
+            var fresh=await Store.ReadAsync(owner.Source.Id,ct);
+            fresh.Require(owner.Source.Type.Code,owner.Source.Id,owner.Source.Actor);
+            if(!fresh.HasForm || !owner.Source.SameVersion(fresh))
+                throw new DocumentConflictException();
+            if(!Current() || await Events.InputRevisionAsync()!=input || !Current())return;
+            if(!names.TryGetValue(row.Data.Item,out var title))
+                throw new DocumentRuleException("Не получено название позиции.");
+            var label=$"{title} · {row.Data.Amount:N2}";
+            if(!await selection.SendAsync(JS,Nav,Config,address,Section,row.Id.Value,row.Version,label,ct) && Current())
+                message="Не удалось вернуть выбранную позицию. Проверьте исходное окно.";
+        }
+        catch(OperationCanceledException) when(ct.IsCancellationRequested){}
+        catch(Exception ex)
+        {
+            if(!ct.IsCancellationRequested && owner==S)
+            {
+                if(Page.AccessLost(ex))Page.RevokeAccess();
+                message="Позиция изменилась или недоступна. Обновите документ.";
+            }
+        }
+        finally
+        {
+            selection.Sending=false;
+            if(!ct.IsCancellationRequested && owner==S)await Events.Changed();
+        }
+    }
     private DateOnly vatDate;
     private long generation;
     private (DateOnly,DateOnly?,int?,int?,DocumentLinks,DocumentSection<Allocation>)? seen;

@@ -56,6 +56,17 @@ window.paymentFocus = () => document.querySelector(".bank .filter input")?.focus
 window.paymentPosition = (() => {
     const attempts = new WeakMap()
     return {
+        legacy(id) {
+            if (!Number.isSafeInteger(id) || id<=0 || !window.opener || window.opener.closed) return false
+            try {
+                if (window.opener.location.origin!==location.origin || !document.referrer ||
+                    new URL(document.referrer).origin!==location.origin) return false
+                window.returnValue=id
+                window.opener.focus()
+                window.close()
+                return true
+            } catch { return false }
+        },
         open(url, owner, section, row, receiver) {
             const target = new URL(url, document.baseURI)
             if (target.origin !== location.origin) return false

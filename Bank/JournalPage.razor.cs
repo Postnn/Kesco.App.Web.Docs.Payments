@@ -1,6 +1,7 @@
 using Clayzor.Lib.Entities.Documents;
 using Clayzor.Lib.Entities.Documents.Payments.Bank;
 using Clayzor.Lib.Web.Controls.Components.Documents;
+using Clayzor.Lib.Web.Controls.Components.Form;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.JSInterop;
 using Microsoft.AspNetCore.Components;
@@ -17,9 +18,11 @@ public partial class JournalPage
     private BankClient[] clients=[];
     private int? org,client;
     private int size=50,page;
-    private bool busy,markUnknown;
+    private bool busy,reading,markUnknown;
     private bool Frozen=>busy || package!=null;
     private DateTime? from=DateTime.Today,to=DateTime.Today;
+    private bool editingFrom,editingTo;
+    private long fromRevision,toRevision;
     private Journal? journal;
     private BankPackage? package;
     private int Pages=>Math.Max(1,((journal?.Lines.Length??0)+size-1)/size);
@@ -64,13 +67,13 @@ public partial class JournalPage
             foreach(var doc in index[(entry.Number,entry.Date,entry.Amount)])
                 if(BankLine.Match(current.Filter.Organization,doc,entry))yield return (entry,doc);
     }
-    private void Reset(bool newFilter=true)
+    private void Reset(bool newFilter=true,bool keepSelection=false)
     {
         if(newFilter)generation++;
         page=0;
         journal=null;
         currencies.Clear();
-        marked.Clear();
+        if(!keepSelection)marked.Clear();
         matches.Clear();
         notice=problem=null;
     }
@@ -89,13 +92,45 @@ public partial class JournalPage
         if(id!=null)org=clients.SingleOrDefault(x=>x.Id==id)?.Organization;
     }
     private void Clear(){if(!Frozen){Reset();org=client=null;}}
+    private void RestoreDate(bool start)
+    {
+        if(start)fromRevision++;else toRevision++;
+    }
+    private void ConfirmDate(DateTime? value,bool start)
+    {
+        // Повторный выбор того же дня должен снять ошибку только у выбранного календаря.
+        if(value==null || !(start?editingFrom:editingTo))return;
+        ChangeDate(value,start);
+        RestoreDate(start);
+    }
+    // При ошибке преобразования календарь сохраняет последнюю принятую дату
+    // и не вызывает ValueChanged. Уже первый ввод отменяет выдачу и её квитанции.
+    private void EditDate(ChangeEventArgs args,bool start)
+    {
+        if(Frozen && !reading){RestoreDate(start);return;}
+        // Если пользователь вернул принятую дату, повторного DateChanged может не быть.
+        var pending=!ClayDateText.TryParse(args.Value?.ToString(),DateTime.Today,out var typed) ||
+            typed!=(start?from:to);
+        Reset();
+        if(start)editingFrom=pending;else editingTo=pending;
+    }
     private void ChangeDate(DateTime? value,bool start)
+    {
+        if(Frozen && !reading){RestoreDate(start);return;}
+        Reset();
+        if(start){from=value;editingFrom=false;}
+        else{to=value;editingTo=false;}
+    }
+    private void Today()
     {
         if(Frozen)return;
         Reset();
-        if(start)from=value;else to=value;
+        // Явная замена периода сбрасывает также не принятый календарём текст.
+        if(editingFrom)fromRevision++;
+        if(editingTo)toRevision++;
+        editingFrom=editingTo=false;
+        from=to=DateTime.Today;
     }
-    private void Today(){if(!Frozen){Reset();from=to=DateTime.Today;}}
     private void Step(int delta){if(!busy)page=Math.Clamp(page+delta,0,Pages-1);}
     private static readonly Clayzor.Lib.Entities.Documents.SZ.Choice[] sizes=[..new[]{10,25,50,100}.Select(n=>new Clayzor.Lib.Entities.Documents.SZ.Choice{Id=n,Title=n.ToString()})];
     private void PageSize(int n)
@@ -129,7 +164,9 @@ public partial class JournalPage
         catch(Exception ex)
         {
             if(ex is DocumentRuleException {AccessRevoked:true})ForgetClient();
-            else Reset();
+            // При временном отказе дочернее окно вправе повторить только доставку
+            // прежнему владельцу. Изменение фильтра и отзыв доступа инвалидируют его.
+            else Reset(false,keepSelection:true);
             problem=ex switch
             {
                 DocumentRuleException or FormatException=>ex.Message,
@@ -139,20 +176,41 @@ public partial class JournalPage
         }
         finally{busy=false;}
     }
-    private Task Load()=>Frozen?Task.CompletedTask:Run(Reload);
-    private async Task Reload(CancellationToken ct)
+    private Task Load()=>Frozen?Task.CompletedTask:Run(ct=>Reload(ct));
+    private async Task Reload(CancellationToken ct,bool keepSelection=false)
     {
-        Reset(false);
-        if(clients.Length==0)clients=await Service.Clients(ct);
-        if(org==null || from==null || to==null)throw new DocumentRuleException("Укажите организацию и период.");
-        var data=await Service.Load(new(org.Value,client,DateOnly.FromDateTime(from.Value),DateOnly.FromDateTime(to.Value)),ct);
-        foreach(var x in data.Lines)
+        var owner=generation;
+        Reset(false,keepSelection);
+        reading=true;
+        try
         {
-            if(data.Network && x.CanExport && x.Exchange?.Exported==null)marked.Add(x.Archive!.DocumentId);
-            if(x.Group==2 && data.CanMatch)currencies[x.Exchange!.Id]=await Service.Currency(x.Exchange,ct);
+            if(clients.Length==0)clients=await Service.Clients(ct);
+            if(owner!=generation || ct.IsCancellationRequested)return;
+            if(org==null || from==null || to==null || editingFrom || editingTo)
+                throw new DocumentRuleException("Укажите организацию и корректный период.");
+            var data=await Service.Load(new(org.Value,client,DateOnly.FromDateTime(from.Value),DateOnly.FromDateTime(to.Value)),ct);
+            if(owner!=generation || ct.IsCancellationRequested)return;
+            HashSet<int> selected=[];
+            foreach(var x in data.Lines)
+            {
+                if(data.CanMatch && x.Group==2 && x.Exchange is {} entry)
+                {
+                    var currency=await Service.Currency(entry,ct);
+                    if(owner!=generation || ct.IsCancellationRequested)return;
+                    currencies[entry.Id]=currency;
+                }
+                // При возврате сохраняется и явный выбор повторной выгрузки.
+                if(data.Network && x.CanExport && x.Archive is {} doc &&
+                    (keepSelection?marked.Contains(doc.DocumentId):x.Exchange?.Exported==null))
+                    selected.Add(doc.DocumentId);
+            }
+            marked.Clear();
+            marked.UnionWith(selected);
+            journal=data;
+            if(client!=null && !data.Network)notice="Выгрузка недоступна для этой сети или периода.";
         }
-        journal=data;
-        if(client!=null && !data.Network)notice="Выгрузка недоступна для этой сети или периода.";
+        catch(Exception ex) when(owner!=generation && ex is not DocumentRuleException {AccessRevoked:true}){}
+        finally{reading=false;}
     }
     private Task Export()=>Run(async ct=>
     {
@@ -189,7 +247,7 @@ public partial class JournalPage
         }
         catch(DocumentWriteException e) when(!e.Uncertain)
         {
-            problem="Транзакция отметок отменена. Доступен повтор только отметки после сверки.";
+            problem="Отметки не записаны. После проверки повторите только отметку без повторного скачивания.";
             return;
         }
         catch(DocumentRuleException e) when(e.AccessRevoked)
@@ -235,10 +293,8 @@ public partial class JournalPage
         if(journal==null || package!=null)return;
         if(!await new ClayDocumentQuestions(Dialogs,true).ConfirmAsync(remove?"Снять сопоставление":"Сопоставить",
             $"Запись БК № {row.Id}, документ № {document}, сумма {row.Amount:N2}.",ct))return;
-        var selection=marked.ToArray();
         await Service.Pair(journal,row.Id,document,remove,ct);
-        await Reload(ct);
-        marked.IntersectWith(selection);
+        await Reload(ct,keepSelection:true);
         notice=remove?"Сопоставление снято.":"Сопоставление сохранено.";
     });
     private readonly Dictionary<int,int> matches=[];
@@ -256,10 +312,8 @@ public partial class JournalPage
         var pairs=matches.Select(x=>(x.Key,x.Value)).ToArray();
         if(!await new ClayDocumentQuestions(Dialogs,true).ConfirmAsync("Сопоставление",
             $"Сохранить выбранные пары ({pairs.Length}) одной операцией?",ct))return;
-        var selection=marked.ToArray();
         await Service.MatchAll(journal,pairs,ct);
-        await Reload(ct);
-        marked.IntersectWith(selection);
+        await Reload(ct,keepSelection:true);
         notice="Пары сопоставлены. Проверьте оставшийся выбор для выгрузки.";
     });
     private Task Help()=>Windows.OpenAsync(Nav.ToAbsoluteUri("BC/Hlp/help.htm").ToString(),"payment.help",life.Token);
@@ -293,13 +347,14 @@ public partial class JournalPage
     [JSInvokable]
     public async Task<bool> RefreshFromChildAsync(long attempt)
     {
-        if(attempt!=generation || busy || package!=null || org==null || life.IsCancellationRequested)return false;
-        var selection=marked.ToArray();
-        await Load();
-        marked.IntersectWith(selection);
+        if(attempt!=generation || Frozen || editingFrom || editingTo || org==null || life.IsCancellationRequested)return false;
+        // JSInvokable, в отличие от EventCallback, не рисует ожидание автоматически.
+        var pending=Run(ct=>Reload(ct,keepSelection:true));
+        if(!pending.IsCompleted)await InvokeAsync(StateHasChanged);
+        await pending;
         if(life.IsCancellationRequested)return false;
         await InvokeAsync(StateHasChanged);
-        return journal!=null && problem==null;
+        return attempt==generation && journal!=null && problem==null;
     }
 
     /// <inheritdoc/>

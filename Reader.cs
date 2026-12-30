@@ -42,7 +42,11 @@ internal sealed class Reader<T>(DocumentDefinition<T> definition,DocumentSources
             ConfirmWriteAsync=(from,data,dialog,token)=>origin.ConfirmAsync(bank,from,data,dialog,token),
             ViewOnly=view,SuppressSignatures=args.ContainsKey("fromBase") || args.TryGetValue("noSign",out var ns) && ns!="0"
         };
-        var page=new PaymentPage<T>(session,actor,store,dates){Origin=origin};
+        var page=new PaymentPage<T>(session,actor,store,dates)
+        {
+            Origin=origin,
+            PositionSelection=source.HasForm && !entry.Print && address!=null?PositionReturn.Open(address):null
+        };
         if(source.HasForm && !entry.Print)
         {
             try

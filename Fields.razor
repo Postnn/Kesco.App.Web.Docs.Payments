@@ -177,7 +177,8 @@
     [CascadingParameter] private ClayDocumentEvents Events {get;set;}=null!;
     private DocumentSession<T> S=>Page.Session;
     private T Model=>S.Input.Body;
-    private bool Locked=>!S.Editable || S.Busy || Events.Lifetime.IsCancellationRequested;
+    private bool Locked=>!S.Editable || S.Busy || Page is PaymentPage<T> {PositionSelection.Sending:true} ||
+        Events.Lifetime.IsCancellationRequested;
     private DateOnly Day=>PaymentRules.Day(Model,S.Input.Header.Date);
     private bool canFinance;
     private bool hasBank;

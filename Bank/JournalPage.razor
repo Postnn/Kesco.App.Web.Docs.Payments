@@ -26,8 +26,16 @@
         <ClayDropDownList TItem="BankClient" TValue="int?" Items="Available" Value="client"
             Options='new(){Label="Банк-клиент",ReadOnly=Frozen}'
             ValueSelector="@(x=>(int?)x.Id)" TextSelector='@(x=>$"{x.Title} · № {x.Id}")' ValueChanged="Client"/>
-        <ClayDatePicker Options='new(){Label="С",ReadOnly=Frozen,Required=true}' Value="from" ValueChanged="@((DateTime? v)=>ChangeDate(v,true))"/>
-        <ClayDatePicker Options='new(){Label="По",ReadOnly=Frozen,Required=true}' Value="to" ValueChanged="@((DateTime? v)=>ChangeDate(v,false))"/>
+        <div @oninput="@(e=>EditDate(e,true))">
+            <ClayDatePicker @key="fromRevision" Options='new(){Label="С",ReadOnly=Frozen,Required=true}' Value="from"
+                Submitted="@((DateTime? v)=>ConfirmDate(v,true))"
+                ValueChanged="@((DateTime? v)=>ChangeDate(v,true))"/>
+        </div>
+        <div @oninput="@(e=>EditDate(e,false))">
+            <ClayDatePicker @key="toRevision" Options='new(){Label="По",ReadOnly=Frozen,Required=true}' Value="to"
+                Submitted="@((DateTime? v)=>ConfirmDate(v,false))"
+                ValueChanged="@((DateTime? v)=>ChangeDate(v,false))"/>
+        </div>
         <ClayToolbarButton Options='new(){Text="День"}' Disabled="Frozen" OnClick="Today"/>
     </div>
     @if(problem!=null){<ClayAlert Severity="Severity.Warning" Message="@problem"/>}
@@ -87,15 +95,18 @@
                         else
                         {
                             <span>@Number(cell.Item)</span>
-                            @if(cell.Item.Exchange is {} entry && data.CanMatch)
+                            @if(cell.Item.Exchange is {} entry)
                             {
                                 @if(decimal.Round(entry.Amount,2)!=entry.Amount)
                                 {
                                     <span>Сумма выписки точнее сотых. Создание ЭФ без потери точности невозможно.</span>
                                 }
-                                @foreach(var kind in entry.Targets(currencies.GetValueOrDefault(entry.Id)))
+                                @if(data.CanMatch)
                                 {
-                                    <MudLink Disabled="busy" OnClick="@(()=>OpenDoc(kind,null,entry.Id))"> + @kind </MudLink>
+                                    @foreach(var kind in entry.Targets(currencies.GetValueOrDefault(entry.Id)))
+                                    {
+                                        <MudLink Disabled="busy" OnClick="@(()=>OpenDoc(kind,null,entry.Id))"> + @kind </MudLink>
+                                    }
                                 }
                             }
                         }
@@ -114,8 +125,8 @@
                         else{<span>@item.Counterparty</span>}
                     </CellTemplate>
                 </ClayColumn>
-                <ClayColumn TEntity="BankLine" ColumnId="5" TextSelector='@(x=>x.Incoming?"":x.Amount.ToString("N2"))'/>
-                <ClayColumn TEntity="BankLine" ColumnId="6" TextSelector='@(x=>x.Incoming?x.Amount.ToString("N2"):"")'/>
+                <ClayColumn TEntity="BankLine" ColumnId="5" TextSelector='@(x=>x.Incoming?"":x.Amount.ToString("#,0.00##"))'/>
+                <ClayColumn TEntity="BankLine" ColumnId="6" TextSelector='@(x=>x.Incoming?x.Amount.ToString("#,0.00##"):"")'/>
                 <ClayColumn TEntity="BankLine" ColumnId="7" TextSelector="Currency"/>
                 <ClayColumn TEntity="BankLine" ColumnId="8">
                     <CellTemplate Context="cell">
