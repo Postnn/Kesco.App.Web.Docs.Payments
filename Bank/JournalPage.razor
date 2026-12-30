@@ -5,6 +5,7 @@
 @inject IJSRuntime JS
 @inject IDialogService Dialogs
 @inject NavigationManager Nav
+@inject IConfiguration Configuration
 @inject Clayzor.Lib.Web.Controls.Services.ClayFormWindowService Windows
 @implements IAsyncDisposable
 
@@ -100,7 +101,19 @@
                         }
                     </CellTemplate>
                 </ClayColumn>
-                <ClayColumn TEntity="BankLine" ColumnId="4" TextSelector="@(x=>x.Counterparty)"/>
+                <ClayColumn TEntity="BankLine" ColumnId="4">
+                    <CellTemplate Context="cell">
+                        @{
+                            var item=cell.Item;
+                            var opposite=item.Incoming?item.Archive?.Payer:item.Archive?.Recipient;
+                        }
+                        @if(opposite is >0 && DirectoryLinks.Address(Configuration,"URI_person_form") is string root)
+                        {
+                            <MudLink Href='@QueryHelpers.AddQueryString(root,"id",opposite.Value.ToString())' Target="_blank">@item.Counterparty</MudLink>
+                        }
+                        else{<span>@item.Counterparty</span>}
+                    </CellTemplate>
+                </ClayColumn>
                 <ClayColumn TEntity="BankLine" ColumnId="5" TextSelector='@(x=>x.Incoming?"":x.Amount.ToString("N2"))'/>
                 <ClayColumn TEntity="BankLine" ColumnId="6" TextSelector='@(x=>x.Incoming?x.Amount.ToString("N2"):"")'/>
                 <ClayColumn TEntity="BankLine" ColumnId="7" TextSelector="Currency"/>

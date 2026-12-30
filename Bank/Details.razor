@@ -1,8 +1,13 @@
 @page "/BC/details.aspx"
 @using Microsoft.JSInterop
+@using Clayzor.Lib.Entities.Inventory
 @inject IJSRuntime JS
 @inject NavigationManager Nav
 @inject IBankJournal Service
+@inject IConfiguration Configuration
+@inject DocumentSources Sources
+@inject PaymentBases Bases
+@inject IServiceProvider Services
 @implements IDisposable
 
 <PageTitle>Подробности обмена</PageTitle>
@@ -10,42 +15,107 @@
 @if(problem!=null){<ClayAlert Severity="Severity.Warning" Message="@problem"/>}
 @foreach(var row in rows)
 {
+    var client=clients[row.Client];
     <article @key="row.Id" class="exchange">
         <h2>Запись @row.Id · БК @row.Client</h2>
-        <p>Документ № @row.Number от @row.Date.ToString("dd.MM.yyyy") · @row.Amount.ToString("N4")</p>
-        <p>Плательщик · @row.PayerName · ИНН @row.PayerInn · @row.Debit</p>
-        <p>Получатель · @row.RecipientName · ИНН @row.RecipientInn · @row.Credit</p>
-        @if(row.Imported!=null){<p>Загружен @Time(row.Imported) · сотрудник № @row.ImportedBy</p>}
-        @if(row.Exported!=null){<p>Выгружен @Time(row.Exported) · сотрудник № @row.ExportedBy</p>}
-        @if(row.Linked!=null){<p>Сопоставлен @Time(row.Linked) · сотрудник № @row.LinkedBy</p>}
-        <p>Назначение по выписке · @row.Purpose</p>
-        @if(row.DocumentId!=null)
-        {
-            <p>Архив № @row.DocumentId · @row.ArchivePayer → @row.ArchiveRecipient</p>
-            <p>Счета · @row.ArchiveDebit → @row.ArchiveCredit</p>
-            <p>Назначение в архиве · @row.ArchivePurpose</p>
-        }
+        <p>@client.Company · @client.Title</p>
+        @if(row.Imported!=null){<p>Загружен @Time(row.Imported) · @EmployeeLink(row.ImportedBy)</p>}
+        @if(row.Exported!=null){<p>Выгружен @Time(row.Exported) · @EmployeeLink(row.ExportedBy)</p>}
+        @if(row.Linked!=null){<p>Сопоставлен @Time(row.Linked) · @EmployeeLink(row.LinkedBy)</p>}
+        <div class="versions">
+            @if(row.Imported!=null)
+            {
+                <section>
+                    <h3>Выписка</h3>
+                    <p>№ @row.Number от @row.Date.ToString("dd.MM.yyyy") · @row.Amount.ToString("0.00##") @Currency(row.CurrencyCode)</p>
+                    <p>Плательщик · @row.PayerName · ИНН @row.PayerInn · @row.Debit</p>
+                    <p>Получатель · @row.RecipientName · ИНН @row.RecipientInn · @row.Credit</p>
+                    <p>Назначение · @row.Purpose</p>
+                </section>
+            }
+            @if(row.DocumentId is int id)
+            {
+                <section>
+                    <h3>Архив</h3>
+                    @if(archive.TryGetValue(id,out var doc))
+                    {
+                        var body=doc.Body;
+                        <MudLink Href="@($"f{doc.Type}.aspx?Id={id}")" Target="_blank">№ @doc.Header.Number от @doc.Header.Date.ToString("dd.MM.yyyy")</MudLink>
+                        <p>@body.Amount?.ToString("0.00##") @doc.Currency</p>
+                        <p>Плательщик · @body.PayerName · ИНН @body.PayerInn · @body.PayerNumber</p>
+                        <p>Получатель · @body.RecipientName · ИНН @body.RecipientInn · @body.RecipientNumber</p>
+                        <p>Назначение · @body.Purpose</p>
+                    }
+                    else {<p>Текущая ЭФ недоступна.</p>}
+                </section>
+            }
+        </div>
     </article>
 }
 <MudLink Href="BC/default.aspx">Журнал БК</MudLink>
 @code {
     private readonly CancellationTokenSource life=new();
     private ExchangeRow[] rows=[];
+    private Dictionary<int,BankClient> clients=[];
+    private Dictionary<int,string> employees=[];
+    private Dictionary<int,(int Type,DocumentHeader Header,Payment Body,string Currency)> archive=[];
     private string? problem;
     private TimeZoneInfo? zone;
     private string Time(DateTime? stamp)=>DocumentTime.Display(DateTime.SpecifyKind(stamp!.Value,DateTimeKind.Utc),zone);
+    private static string Currency(string code)=>code switch {"810" or "643"=>"RUB","840"=>"USD","978"=>"EUR",_=>code};
+    private RenderFragment EmployeeLink(int? id)=>@<span>
+        @if(id is int key && employees.TryGetValue(key,out var name))
+        {
+            @if(DirectoryLinks.Address(Configuration,"URI_user_form") is string url)
+            {
+                <MudLink Href='@QueryHelpers.AddQueryString(url,"id",key.ToString())' Target="_blank">@name</MudLink>
+            }
+            else {<span>@name</span>}
+        }
+        else {<span>Сведения о сотруднике недоступны</span>}
+    </span>;
+
+    private async Task ReadDocument<T>(int id,int type,CancellationToken ct) where T:Payment
+    {
+        var doc=await Services.GetRequiredService<IDocumentStore<T>>().ReadAsync(id,ct);
+        if(!doc.HasForm || doc.Type.Code!=type)return;
+        var currency=doc.Content.Body.Currency;
+        var resource=currency==null?null:(await Services.GetRequiredService<ISzDirectory>()
+            .Find(new("currency",doc.Content.Header.Date),"",currency,ct)).SingleOrDefault();
+        archive[id]=(type,doc.Content.Header,doc.Content.Body,resource?.Title??"");
+    }
+
     /// <inheritdoc/>
     protected override async Task OnInitializedAsync()
     {
+        var ct=life.Token;
         try
         {
             var args=QueryHelpers.ParseQuery(Nav.ToAbsoluteUri(Nav.Uri).Query);
             var document=BankKeys.Read(args,"id");
             var row=BankKeys.Read(args,"recId");
             if(document==null && row==null)throw new FormatException();
-            zone=await DocumentTime.ClientAsync(JS,life.Token);
-            rows=await Service.Details(row,document,BankKeys.Read(args,"bcid"),life.Token);
-            if(rows.Length==0)problem="Запись не найдена или недоступна.";
+            zone=await DocumentTime.ClientAsync(JS,ct);
+            var data=await Service.Details(row,document,BankKeys.Read(args,"bcid"),ct);
+            clients=(await Service.Clients(ct)).ToDictionary(x=>x.Id);
+            var visible=data.Where(x=>clients.ContainsKey(x.Client)).ToArray();
+            if(visible.Length==0){problem="Запись не найдена или недоступна.";return;}
+            var ids=visible.SelectMany(x=>new[]{x.ImportedBy,x.ExportedBy,x.LinkedBy}).OfType<int>();
+            employees=(await EmployeeSearchData.ReadNamesAsync(Sources.Users,ids,ct)).ToDictionary(x=>x.Id,x=>x.Name);
+            foreach(var key in visible.Select(x=>x.DocumentId).OfType<int>().Distinct())
+            {
+                try
+                {
+                    var type=await Bases.SourceType(key,ct);
+                    if(type==2066)await ReadDocument<PaymentOrder>(key,type,ct);
+                    else if(type==2259)await ReadDocument<SwiftTransfer>(key,type,ct);
+                    else if(type==2339)await ReadDocument<MemorialOrder>(key,type,ct);
+                }
+                catch(DocumentRuleException){archive.Remove(key);}
+            }
+            var fresh=await Service.Details(row,document,BankKeys.Read(args,"bcid"),ct);
+            rows=visible.Intersect(fresh).ToArray();
+            if(rows.Length!=visible.Length)problem="Состав обмена изменился. Обновите страницу.";
         }
         catch(Exception){problem="Проверьте параметры и доступ к записи.";}
     }
