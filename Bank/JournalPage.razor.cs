@@ -110,6 +110,15 @@ public partial class JournalPage
     }
     private void Unmark(){if(!busy && package==null)marked.Clear();}
 
+    private void ForgetClient()
+    {
+        Reset();
+        clients=[];
+        org=client=null;
+        package=null;
+        markUnknown=false;
+    }
+
     private async Task Run(Func<CancellationToken,Task> work)
     {
         if(busy || life.IsCancellationRequested)return;
@@ -119,7 +128,8 @@ public partial class JournalPage
         catch(OperationCanceledException) when(life.IsCancellationRequested){}
         catch(Exception ex)
         {
-            Reset();
+            if(ex is DocumentRuleException {AccessRevoked:true})ForgetClient();
+            else Reset();
             problem=ex switch
             {
                 DocumentRuleException or FormatException=>ex.Message,
@@ -133,6 +143,7 @@ public partial class JournalPage
     private async Task Reload(CancellationToken ct)
     {
         Reset(false);
+        if(clients.Length==0)clients=await Service.Clients(ct);
         if(org==null || from==null || to==null)throw new DocumentRuleException("Укажите организацию и период.");
         var data=await Service.Load(new(org.Value,client,DateOnly.FromDateTime(from.Value),DateOnly.FromDateTime(to.Value)),ct);
         foreach(var x in data.Lines)
@@ -179,6 +190,12 @@ public partial class JournalPage
         catch(DocumentWriteException e) when(!e.Uncertain)
         {
             problem="Транзакция отметок отменена. Доступен повтор только отметки после сверки.";
+            return;
+        }
+        catch(DocumentRuleException e) when(e.AccessRevoked)
+        {
+            ForgetClient();
+            problem="Доступ к БК отозван. Перед повтором сверьте журнал.";
             return;
         }
         catch(Exception ex)

@@ -71,6 +71,7 @@
         }
         catch(Exception e)
         {
+            if(e is DocumentRuleException {AccessRevoked:true})client=null;
             problem=e is DocumentRuleException or FormatException?e.Message:"Не удалось проверить файл. Повторите выбор.";
             generation++;
         }
@@ -93,6 +94,7 @@
         }
         catch(Exception e)
         {
+            if(e is DocumentRuleException {AccessRevoked:true}){client=null;errors=[];}
             uncertain=e is not (DocumentRuleException or DocumentConflictException or DocumentWriteException {Uncertain:false});
             problem=uncertain?"Результат не подтверждён. Сверьте журнал до повторной загрузки.":
                 e is DocumentRuleException?e.Message:"Запись отменена. Сверьте доступность и состав выписки.";
